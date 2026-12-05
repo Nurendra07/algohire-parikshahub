@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, fmt } from './api.ts';
-import { Badge, Card, Msg, useAction, usePoll } from './ui.tsx';
+import { Badge, Card, Explain, Intro, Msg, useAction, usePoll } from './ui.tsx';
 
 export function Candidate() {
   const { data, error, refresh } = usePoll(() => api('/me'), 10_000);
@@ -16,7 +16,11 @@ export function Candidate() {
 
   return (
     <div className="stack">
+      <Intro title="Your exam, from application to result">
+        <p>Everything about your exam in one place: your fee, your centre, your admit card, your marks and your result. You only ever see your own details.</p>
+      </Intro>
       <Card title="Your application" right={<button onClick={refresh}>Refresh</button>}>
+        <Explain what="Your application and whether the ₹500 exam fee is paid." why="You are charged the fee once, even if the payment gateway times out or confirms twice; any extra charge is refunded automatically." />
         {a ? (
           <dl>
             <dt>Name</dt>
@@ -44,6 +48,7 @@ export function Candidate() {
 
       <div className="grid2">
         <Card title="Exam centre">
+          <Explain what="Where and when you sit the exam." />
           {seat ? (
             <dl>
               <dt>Centre</dt>
@@ -62,6 +67,7 @@ export function Candidate() {
           )}
         </Card>
         <Card title="Admit card">
+          <Explain what="Your admit card: still being generated (with how many are ahead of yours), or ready to download. The QR check shows anyone whether a card is valid." why="If your card is reissued (new photo, or your centre changed), the old one shows INVALID everywhere." />
           {card?.status === 'ready' ? (
             <>
               <p>
@@ -88,6 +94,7 @@ export function Candidate() {
       </div>
 
       <Card title="Result">
+        <Explain what="Your rank and marks in the published result revision." why="Results go live at the announced minute for everyone at once. A correction is a new numbered revision with its reason, and you see what changed." />
         {result?.revision ? (
           <>
             <p className="big">
@@ -108,6 +115,7 @@ export function Candidate() {
       </Card>
 
       <Card title="Your marks and why they changed">
+        <Explain what="Every version of your marks, and when the answer key changed, exactly which questions changed your score and by how much." why="Your marks are never changed silently: each one traces to your answer sheet, the key version and the normalisation version." />
         {marks ? (
           <>
             <table>
@@ -160,6 +168,7 @@ export function Candidate() {
       </Card>
 
       <Card title="Object to an answer (₹100 per question, refunded if upheld)">
+        <Explain what="If you believe an answer in the key is wrong, object to it. The ₹100 fee is paid through the same safe payment flow." why="If experts uphold your objection, the fee is refunded exactly once." />
         <form
           className="row"
           onSubmit={(e) => {

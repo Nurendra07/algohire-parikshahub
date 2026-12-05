@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 // Gateway: the one entry point for the web UI. It serves the built React app
 // (web/dist) and a small role-based API under /api/gw. Every route checks the
 // session's role and calls the owning service's documented API, never a
@@ -7,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
-import { createApp, createLogger, env, envInt, errorHandler, HttpError } from '@ph/shared';
+import { createApp, createLogger, createRedis, env, envInt, errorHandler, HttpError, readTrace } from '@ph/shared';
 import { checkStaff, COOKIE, cookieOf, issue, read, requireRole, sessionOf } from './auth.ts';
 
 const log = createLogger('gateway');
@@ -24,6 +25,7 @@ const U = {
   hub: env('SIM_HUB_URL'),
 };
 const SECURE = process.env.COOKIE_SECURE === 'true';
+const redis = createRedis(env('REDIS_URL'));
 
 /** Call a service; returns {status, body}. Never throws on 4xx. */
 async function call(base: string, path: string, init: { method?: string; body?: unknown } = {}) {
@@ -140,22 +142,16 @@ app.get('/api/gw/me/objections/:id', cand, async (req, res) => pass(res, await c
 // ---------- controller (board operator) ----------
 const ctl = requireRole('controller');
 
-app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
+// The invariant checks are slow (they read whole tables), so they have their own
+// endpoint: the controller page renders at once and the checks fill in.
+app.get('/api/gw/ctl/invariants', ctl, async (_req, res) => {
   const inv = async (name: string, base: string) => {
     const t0 = performance.now();
     const r = await call(base, '/admin/invariants').catch((err) => ({ status: 503, body: { ok: false, error: String(err) } }));
     return { name, ok: r.body?.ok === true, ms: Math.round(performance.now() - t0) };
   };
-  const [runs, cardRuns, pubs, clock, norm, k1, k2, k3, invariants] = await Promise.all([
-    call(U.allocation, '/allocation/runs'),
-    call(U.admitcards, '/admin/card-runs'),
-    call(U.results, '/admin/publications'),
-    call(U.results, '/admin/clock'),
-    call(U.scoring, '/normalisations/latest'),
-    call(U.scoring, '/keys/1'),
-    call(U.scoring, '/keys/2'),
-    call(U.scoring, '/keys/3'),
-    Promise.all([
+  res.json(
+    await Promise.all([
       inv('payments (1)', U.payments),
       inv('allocation (2, 3)', U.allocation),
       inv('admit cards (8)', U.admitcards),
@@ -164,6 +160,19 @@ app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
       inv('results (6, 7)', U.results),
       inv('notifications (9)', U.notifications),
     ]),
+  );
+});
+
+app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
+  const [runs, cardRuns, pubs, clock, norm, k1, k2, k3] = await Promise.all([
+    call(U.allocation, '/allocation/runs'),
+    call(U.admitcards, '/admin/card-runs'),
+    call(U.results, '/admin/publications'),
+    call(U.results, '/admin/clock'),
+    call(U.scoring, '/normalisations/latest'),
+    call(U.scoring, '/keys/1'),
+    call(U.scoring, '/keys/2'),
+    call(U.scoring, '/keys/3'),
   ]);
   const lastKey = (r: any) => (Array.isArray(r.body) && r.body.length ? { version: r.body.at(-1).version, status: r.body.at(-1).status } : null);
   res.json({
@@ -173,14 +182,23 @@ app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
     publications: (pubs.body ?? []).slice(0, 5),
     normalisation: okOrNull(norm),
     keys: { 1: lastKey(k1), 2: lastKey(k2), 3: lastKey(k3) },
-    invariants,
   });
 });
+app.get('/api/gw/ctl/alerts', ctl, async (_req, res) => pass(res, await call(U.notifications, '/admin/alerts?audience=controller&open=true')));
+app.post('/api/gw/alerts/:id/ack', requireRole('controller', 'hub'), async (req, res) => {
+  pass(res, await call(U.notifications, `/admin/alerts/${z.uuid().parse(req.params.id)}/ack`, { body: { by: sessionOf(req).name } }));
+});
+// One trace id across every service and worker (requests, events, jobs).
+app.get('/api/gw/ctl/trace/:traceId', ctl, async (req, res) => res.json(await readTrace(redis, z.string().min(1).max(100).parse(req.params.traceId))));
 app.get('/api/gw/ctl/centres', ctl, async (_req, res) => pass(res, await call(U.allocation, '/allocation/centres')));
 app.post('/api/gw/ctl/allocation-runs', ctl, async (req, res) => pass(res, await call(U.allocation, '/allocation/runs', { body: { publish: z.object({ publish: z.boolean().default(true) }).parse(req.body ?? {}).publish } })));
 app.post('/api/gw/ctl/card-runs', ctl, async (req, res) => {
   const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional() }).parse(req.body ?? {});
-  pass(res, await call(U.admitcards, '/admin/card-runs', { body: b }));
+  // A demo release of N cards starts at a random point in the candidate list, so
+  // it generates fresh cards (a window that already has cards would finish
+  // instantly with 0 new ones, and a worker-crash demo would show nothing).
+  const body = b.limit && !b.centreId ? { ...b, afterApplicationId: randomUUID() } : b;
+  pass(res, await call(U.admitcards, '/admin/card-runs', { body }));
 });
 app.post('/api/gw/ctl/centres/:id/cancel', ctl, async (req, res) => {
   pass(res, await call(U.allocation, `/admin/centres/${z.coerce.number().int().parse(req.params.id)}/cancel`, { body: { reason: 'centre_cancelled' } }));
@@ -222,6 +240,7 @@ app.post('/api/gw/hub/upload', hub, async (req, res) => {
     .parse(req.body);
   pass(res, await call(U.hub, '/admin/upload', { body: { ...b, hubId: `hub-${sessionOf(req).name}` } }));
 });
+app.get('/api/gw/hub/alerts', hub, async (_req, res) => pass(res, await call(U.notifications, '/admin/alerts?audience=hub&open=true')));
 app.get('/api/gw/hub/uploads', hub, async (_req, res) => pass(res, await call(U.scanning, '/uploads')));
 
 // ---------- recruiting department ----------

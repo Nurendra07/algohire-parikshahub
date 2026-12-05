@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from './api.ts';
-import { Badge, Card, Msg, useAction, usePoll } from './ui.tsx';
+import { Alerts, Badge, Card, Explain, Intro, Msg, useAction, usePoll } from './ui.tsx';
 
 /** Examiner: resolve unreadable sheets; decide objections. */
 export function Reviewer() {
@@ -18,9 +18,15 @@ export function Reviewer() {
 
   return (
     <div className="stack">
+      <Intro title="Examiner">
+        <p>You do the parts of scoring that need a person: reading marks a machine could not read, and deciding objections to the answer key.</p>
+      </Intro>
       <Msg text={act.msg?.text} error={act.msg?.error} />
       <Card title={`Sheets awaiting human review (${queue.data?.length ?? 0})`} right={<button onClick={queue.refresh}>Refresh</button>}>
-        <p className="muted small">A shift's normalisation waits until its review queue is empty; other scoring never waits.</p>
+        <Explain
+          what="Answer sheets where the scanner could not read some bubbles (smudged or double-marked). For each listed question, choose what the sheet image shows, then Resolve; the sheet is scored straight away."
+          why="Scoring of every other sheet carries on meanwhile. But a shift's marks cannot be normalised (and results cannot be published) until its review queue is empty, because one missing sheet changes that shift's average."
+        />
         <table>
           <thead>
             <tr>
@@ -58,6 +64,10 @@ export function Reviewer() {
         </table>
       </Card>
       <Card title="Objections (paid, awaiting a decision)" right={<button onClick={obj.refresh}>Refresh</button>}>
+        <Explain
+          what="Questions candidates have objected to (each objection paid ₹100), grouped by question."
+          why="Upholding a question refunds every objector's fee exactly once, even if you press it twice. The key itself is then revised by the controller (a new key version), which re-scores the shift."
+        />
         <table>
           <thead>
             <tr>
@@ -108,8 +118,16 @@ export function Hub() {
 
   return (
     <div className="stack">
+      <Intro title="Scanning hub">
+        <p>You upload scanned answer sheets from your district, often over a poor network. Uploads resume where they broke off, and nothing is lost or counted twice.</p>
+      </Intro>
       <Msg text={act.msg?.text} error={act.msg?.error} />
+      <Alerts path="/hub/alerts" />
       <Card title="Upload a batch">
+        <Explain
+          what="Sends a batch of scanned sheets in small chunks. 'Drop connection after bytes' simulates the network failing halfway; then Resume continues from exactly the byte the server says it has."
+          why="A broken upload must resume without losing or repeating sheets, and the same batch uploaded twice (even by two hubs at once) must record each sheet only once. Sheets the machine cannot read go to the examiner; corrupt ones raise an alert for you to rescan."
+        />
         <div className="row">
           <label>Sheets<input value={f.sheets} onChange={set('sheets')} /></label>
           <label>Shift<input value={f.shift} onChange={set('shift')} /></label>
@@ -131,6 +149,7 @@ export function Hub() {
         {last && <pre className="small">{JSON.stringify(last, null, 2)}</pre>}
       </Card>
       <Card title="Recent uploads" right={<button onClick={uploads.refresh}>Refresh</button>}>
+        <Explain what="Each upload: receiving (bytes so far) → received → ingested, and what ingest found: new sheets, duplicates already on file, sheets sent for human review, corrupt sheets." />
         <table>
           <thead>
             <tr>
@@ -168,10 +187,21 @@ export function Department() {
   const { data, error } = usePoll(() => api(`/dept/merit?limit=50&offset=${page * 50}`), 0);
   if (error) return <Msg text={error} error />;
   if (!data) return <p>Loading…</p>;
-  if (!data.published) return <Card title="Merit list"><p className="muted">No result revision is live yet.</p></Card>;
+  const intro = (
+    <Intro title="Recruiting department">
+      <p>You fill your posts from the published merit list. You also receive signed notices on your own server whenever your selection changes, even if your server was down at the time.</p>
+    </Intro>
+  );
+  if (!data.published) return <div className="stack">{intro}<Card title="Merit list"><p className="muted">No result revision is live yet.</p></Card></div>;
   return (
+    <div className="stack">
+    {intro}
     <Card title={`Merit list: revision ${data.revision} (${data.total} candidates)`}>
-      <p className="muted small">{data.reason}</p>
+      <Explain
+        what="The live result revision in rank order: roll number, shift, marks, and the rank each candidate had in the previous revision. No personal details."
+        why="If a result is corrected, ranks change in a new numbered revision with its reason. 'Previous rank' shows who moved."
+      />
+      <p className="muted small">Revision reason: {data.reason}</p>
       <table>
         <thead>
           <tr>
@@ -205,5 +235,6 @@ export function Department() {
         </button>
       </div>
     </Card>
+    </div>
   );
 }
