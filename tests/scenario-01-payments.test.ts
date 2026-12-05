@@ -34,7 +34,7 @@ describe.skipIf(!ready)('scenario 1: payments under gateway failures', () => {
 
   async function expectInvariantsHold() {
     const { body } = await api(urls.payments, '/admin/invariants');
-    expect(body.invariant1).toEqual({ chargedMoreThanOnce: [], paidWithoutCapture: [] });
+    expect(body.invariant1).toMatchObject({ chargedMoreThanOnce: [], paidWithoutCapture: [] });
   }
 
   it('timeout + duplicate callback + one callback an hour late: charged once, confirmed once', async () => {

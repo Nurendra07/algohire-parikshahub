@@ -27,7 +27,7 @@ export const SHIFTS = [1, 2, 3];
 export const CRASH_KEY = 'fault:scoring:crash_after';
 const SCORABLE = ['read', 'resolved'] as const;
 
-export type Job = { kind: 'chunk'; runId: string; chunkNo: number } | { kind: 'normalise'; runId?: string; reason: string };
+export type Job = { kind: 'chunk'; runId: string; chunkNo: number } | { kind: 'normalise'; runId?: string; reason: string; faultyShift?: number };
 export type Deps = { db: Db; log: Logger; redis: Redis; enqueue: (job: Job, jobId: string) => Promise<unknown> };
 
 export class NotReady extends Error {}
@@ -143,7 +143,7 @@ async function maybeCrash(d: Deps, scored: number) {
  * sheet's marks, in one transaction. Throws NotReady (retried) when a shift
  * has sheets awaiting review or not yet scored against its latest key.
  */
-export async function normalise(d: Deps, runId: string | undefined, reason: string): Promise<number | undefined> {
+export async function normalise(d: Deps, runId: string | undefined, reason: string, faultyShift?: number): Promise<number | undefined> {
   if (runId) {
     const [run] = await d.db.select().from(rescoreRuns).where(eq(rescoreRuns.id, runId));
     if (!run || run.step === 'completed') return run?.normVersion ?? undefined;
@@ -194,6 +194,12 @@ export async function normalise(d: Deps, runId: string | undefined, reason: stri
   const shiftStats: Record<string, ReturnType<typeof stats>> = {};
   for (const shift of Object.keys(keyVersions)) shiftStats[shift] = stats(rows.filter((r) => String(r.shift) === shift).map((r) => r.rawQ));
   const overall = stats(rows.map((r) => r.rawQ));
+  // Fault injection (scenario 14): a WRONG normalisation for one shift, as if the
+  // shift mean had been computed from the wrong data. Recorded in the reason.
+  if (faultyShift && shiftStats[String(faultyShift)]) {
+    shiftStats[String(faultyShift)] = { ...shiftStats[String(faultyShift)]!, mean: shiftStats[String(faultyShift)]!.mean + 5 };
+    d.log.warn({ faultyShift }, 'fault injection: shift mean deliberately wrong in this normalisation');
+  }
 
   return d.db.transaction(async (tx) => {
     if (runId) {

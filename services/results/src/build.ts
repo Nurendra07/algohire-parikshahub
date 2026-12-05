@@ -6,10 +6,12 @@
 //  4. Compare with the previous revision (what changed, for the candidate).
 //  5. Write the entries + mark the revision ready + emit the event, in ONE
 //     transaction; then write the Redis read model and schedule it.
+import { createHash } from 'node:crypto';
 import { asc, desc, eq, lt } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import { addToOutbox, clock, Events, type Db, type Logger } from '@ph/shared';
 import { dobHash, writeRevision } from './readmodel.ts';
+import { recordSelections } from './departments.ts';
 import { entries, inbox, outbox, revisions, SCHEMA } from './schema.ts';
 
 type Mark = { sheetId: string; applicationNo: number; shift: number; keyVersion: number; normVersion: number; rawQ: number; wrong: number; normalisedC: number };
@@ -20,12 +22,44 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await r.json()) as T;
 }
 
-export async function buildRevision(d: { db: Db; redis: Redis; log: Logger; scoringUrl: string; applicationsUrl: string }, revision: number) {
+type Deps = { db: Db; redis: Redis; log: Logger; scoringUrl: string; applicationsUrl: string };
+
+/** The published merit, fingerprinted: rank order + every mark and its trace (not the "previous" columns). */
+export function meritHash(rows: { rank: number; applicationNo: number; normalisedC: number; rawQ: number; wrong: number; shift: number; sheetId: string; keyVersion: number; normVersion: number; dobHash: string }[]) {
+  const h = createHash('sha256');
+  for (const r of [...rows].sort((a, b) => a.rank - b.rank)) h.update(`${r.rank}|${r.applicationNo}|${r.normalisedC}|${r.rawQ}|${r.wrong}|${r.shift}|${r.sheetId}|${r.keyVersion}|${r.normVersion}|${r.dobHash}\n`);
+  return h.digest('hex');
+}
+
+export async function buildRevision(d: Deps, revision: number) {
   const [rev] = await d.db.select().from(revisions).where(eq(revisions.revision, revision));
   if (!rev) throw new Error(`revision ${revision} not found`);
   if (rev.status === 'ready') return publishReadModel(d, revision);
   const t0 = performance.now();
+  const { rows, changed, duplicates, prevRev } = await computeRows(d, rev);
+  const hash = meritHash(rows);
 
+  // 5. One transaction: entries + ready + event.
+  await d.db.transaction(async (tx) => {
+    await tx.delete(entries).where(eq(entries.revision, revision));
+    // 14 columns x 3,000 rows = 42,000 parameters (Postgres allows at most 65,535 per statement).
+    for (let i = 0; i < rows.length; i += 3_000) await tx.insert(entries).values(rows.slice(i, i + 3_000));
+    await tx.update(revisions).set({ status: 'ready', entries: rows.length, changedFromPrevious: changed, duplicateRollNumbers: duplicates, meritHash: hash, readyAt: clock.now() }).where(eq(revisions.revision, revision));
+    // Departments: record selections; queue a signed notice for each department whose selection changed.
+    await recordSelections(tx, revision, rows, { reason: rev.reason, publishAt: rev.publishAt });
+    await addToOutbox(tx, { outbox, inbox }, Events.ResultRevisionReady.make({ producer: SCHEMA, aggregateId: `revision-${revision}`, payload: { revision, normVersion: rev.normVersion, publishAt: rev.publishAt.toISOString(), reason: rev.reason, entries: rows.length, changedFromPrevious: changed } }));
+  });
+  await publishReadModel(d, revision);
+  d.log.info({ revision, entries: rows.length, changed, duplicates, ms: Math.round(performance.now() - t0) }, 'result revision built');
+}
+
+/**
+ * Compute a revision's merit list from the system's history: the marks of its
+ * normalisation version (immutable, versioned data in scoring) and the
+ * candidates' dates of birth. Used to build a revision and to REBUILD it.
+ */
+async function computeRows(d: Deps, rev: typeof revisions.$inferSelect) {
+  const revision = rev.revision;
   // 1. Marks, by reference.
   const marks: Mark[] = [];
   for (let after: string | null = null; ; ) {
@@ -94,16 +128,25 @@ export async function buildRevision(d: { db: Db; redis: Redis; log: Logger; scor
   });
   const changed = rows.filter((r) => r.prevRevision !== null && (r.prevRank !== r.rank || r.prevNormalisedC !== r.normalisedC)).length;
 
-  // 5. One transaction: entries + ready + event.
+  return { rows, changed, duplicates, prevRev };
+}
+
+/**
+ * Scenario 18: the merit list was deleted. Recompute it from history, rewrite
+ * the entries and the read model, and report whether it matches what was
+ * published (merit hash recorded at publication).
+ */
+export async function rebuildRevision(d: Deps, revision: number) {
+  const [rev] = await d.db.select().from(revisions).where(eq(revisions.revision, revision));
+  if (!rev || rev.status !== 'ready') throw new Error(`revision ${revision} is not a published (ready) revision`);
+  const { rows } = await computeRows(d, rev);
+  const hash = meritHash(rows);
   await d.db.transaction(async (tx) => {
     await tx.delete(entries).where(eq(entries.revision, revision));
-    // 14 columns x 3,000 rows = 42,000 parameters (Postgres allows at most 65,535 per statement).
     for (let i = 0; i < rows.length; i += 3_000) await tx.insert(entries).values(rows.slice(i, i + 3_000));
-    await tx.update(revisions).set({ status: 'ready', entries: rows.length, changedFromPrevious: changed, duplicateRollNumbers: duplicates, readyAt: clock.now() }).where(eq(revisions.revision, revision));
-    await addToOutbox(tx, { outbox, inbox }, Events.ResultRevisionReady.make({ producer: SCHEMA, aggregateId: `revision-${revision}`, payload: { revision, normVersion: rev.normVersion, publishAt: rev.publishAt.toISOString(), reason: rev.reason, entries: rows.length, changedFromPrevious: changed } }));
   });
   await publishReadModel(d, revision);
-  d.log.info({ revision, entries: rows.length, changed, duplicates, ms: Math.round(performance.now() - t0) }, 'result revision built');
+  return { revision, entries: rows.length, publishedHash: rev.meritHash, rebuiltHash: hash, matches: rev.meritHash === hash };
 }
 
 /** (Re)write a ready revision into the Redis read model. Idempotent; also used to rebuild. */

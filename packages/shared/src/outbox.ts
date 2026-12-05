@@ -13,6 +13,7 @@ import { streamFor, type Envelope } from './envelope.ts';
 import type { Tx } from './db.ts';
 import type { MessagingTables } from './tables.ts';
 import type { Logger } from './logger.ts';
+import { recordSpans } from './tracelog.ts';
 
 export async function addToOutbox(tx: Tx, tables: MessagingTables, env: Envelope): Promise<void> {
   await tx.insert(tables.outbox).values({
@@ -66,6 +67,7 @@ export async function relayOnce(pool: pg.Pool, schema: string, redis: Redis, bat
       rows.map((r) => r.seq),
     ]);
     await client.query('commit');
+    await recordSpans(redis, rows.map((r) => ({ traceId: r.envelope.traceId, service: schema, kind: 'event.published' as const, name: `${r.envelope.type} v${r.envelope.version}`, detail: { eventId: r.envelope.id, stream: r.stream, aggregateId: r.envelope.aggregateId } })));
     return rows.length;
   } catch (err) {
     await client.query('rollback').catch(() => {});

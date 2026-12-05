@@ -15,6 +15,20 @@
       "when": 1796487232350,
       "tag": "0001_puzzling_shen",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796491643241,
+      "tag": "0002_tan_sunset_bain",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796491899649,
+      "tag": "0003_warm_famine",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,1 @@
+ALTER TABLE "results"."revisions" ADD COLUMN "merit_hash" text;

@@ -13,8 +13,9 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { addManyToOutbox, addToOutbox, clock, createQueue, env, every, Events, HttpError, runService, streamFor } from '@ph/shared';
 import { CRASH_KEY, latestKey, publishKeyAndPlan, QUEUE, queueRunWork, scoreSheets, type Deps, type Job } from './jobs.ts';
-import { answerKeys, inbox, marks, normalisations, objections, outbox, rescoreChunks, rescoreRuns, SCHEMA, scores, sheets } from './schema.ts';
+import { answerKeys, attendance, inbox, marks, normalisations, objections, outbox, rescoreChunks, rescoreRuns, SCHEMA, scores, sheets } from './schema.ts';
 import { explainChange, QUESTIONS, reviseKey, type Key } from './scoring.ts';
+import { applyFlags, recordAttendance } from './attendance.ts';
 
 const tables = { outbox, inbox };
 const queue = createQueue<Job>(QUEUE, env('REDIS_URL'));
@@ -57,13 +58,16 @@ await runService({
       const p = e.payload;
       const [row] = await tx
         .insert(sheets)
-        .values({ sheetId: p.sheetId, applicationNo: p.applicationNo, shift: p.shift, status: p.status, marks: p.marks, unreadable: p.unreadable, imageKey: p.imageKey, sha256: p.sha256 })
+        .values({ sheetId: p.sheetId, applicationNo: p.applicationNo, shift: p.shift, status: p.status, marks: p.marks, unreadable: p.unreadable, imageKey: p.imageKey, sha256: p.sha256, hubId: p.hubId })
         .onConflictDoNothing()
         .returning();
-      // A sheet arriving after a key exists is scored right away.
-      if (row && row.status === 'read' && row.shift) {
-        const key = await latestKey(tx, row.shift);
-        if (key) await scoreSheets(tx, [row], key);
+      // Attendance may already say "absent" (or another shift): flag before scoring.
+      if (row?.applicationNo !== null && row?.applicationNo !== undefined) await applyFlags(tx, [row.applicationNo]);
+      const [fresh] = row ? await tx.select().from(sheets).where(eq(sheets.sheetId, row.sheetId)) : [];
+      // A readable sheet arriving after a key exists is scored right away.
+      if (fresh && fresh.status === 'read' && fresh.shift) {
+        const key = await latestKey(tx, fresh.shift);
+        if (key) await scoreSheets(tx, [fresh], key);
       }
       void db;
     },
@@ -181,6 +185,25 @@ await runService({
         return rows.length;
       });
       res.json({ shift: d.shift, question: d.question, upheld: d.upheld, decided });
+    });
+
+    // ----- attendance from centres (late, duplicated, out of order) -----
+    app.post('/attendance', async (req, res) => {
+      const b = z
+        .object({
+          centreId: z.number().int(),
+          records: z.array(z.object({ applicationNo: z.number().int().positive(), shift: z.number().int().min(1).max(3), status: z.enum(['present', 'absent']), recordedAt: z.iso.datetime() })).min(1).max(5_000),
+        })
+        .parse(req.body);
+      res.json(await db.transaction((tx) => recordAttendance(tx, b.centreId, b.records)));
+    });
+    app.get('/attendance/:applicationNo', async (req, res) => {
+      const [a] = await db.select().from(attendance).where(eq(attendance.applicationNo, z.coerce.number().int().parse(req.params.applicationNo)));
+      if (!a) throw new HttpError(404, 'no attendance recorded');
+      res.json(a);
+    });
+    app.get('/flags', async (_req, res) => {
+      res.json(await db.select({ sheetId: sheets.sheetId, applicationNo: sheets.applicationNo, shift: sheets.shift, reason: sheets.flagReason, flaggedAt: sheets.flaggedAt }).from(sheets).where(eq(sheets.status, 'flagged')).limit(500));
     });
 
     // ----- human review (scenario 8 rule: a shift's normalisation waits for this queue) -----
@@ -305,9 +328,9 @@ await runService({
     });
 
     app.post('/admin/normalise', async (req, res) => {
-      const { reason } = z.object({ reason: z.string().default('manual normalisation') }).parse(req.body ?? {});
+      const { reason, faultyShift } = z.object({ reason: z.string().default('manual normalisation'), faultyShift: z.number().int().min(1).max(3).optional() }).parse(req.body ?? {});
       const jobId = `normalise-manual-${clock.nowMs()}`;
-      await enqueue({ kind: 'normalise', reason }, jobId);
+      await enqueue({ kind: 'normalise', reason, faultyShift }, jobId);
       res.status(202).json({ queued: jobId });
     });
 
@@ -341,8 +364,15 @@ await runService({
              limit 100`)
         : { rows: [] };
       const [review] = await db.select({ n: sql<number>`count(*)::int` }).from(sheets).where(eq(sheets.status, 'needs_review'));
+      // Scenario 15: a flagged sheet (e.g. candidate marked absent) must not be in any normalisation made after it was flagged.
+      const flaggedButMarked = await db.execute(sql`
+        select s.sheet_id, s.flag_reason, n.version from ${sheets} s
+          join ${marks} m on m.sheet_id = s.sheet_id
+          join ${normalisations} n on n.version = m.norm_version and n.created_at > s.flagged_at
+         where s.status = 'flagged' limit 50`);
       res.json({
-        ok: untraceable.rows.length === 0 && doubleScored.rows.length === 0,
+        ok: untraceable.rows.length === 0 && doubleScored.rows.length === 0 && flaggedButMarked.rows.length === 0,
+        flaggedNotScored: { flaggedSheetsInLaterNormalisations: flaggedButMarked.rows },
         latestNormVersion: latest?.version ?? null,
         invariant5: { untraceableMarks: untraceable.rows },
         neverScoredTwice: { duplicates: doubleScored.rows },

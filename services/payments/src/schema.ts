@@ -45,6 +45,9 @@ export const attempts = s.table(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
     lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+    /** The trace of the request that started this attempt. The confirmation arrives later
+     *  (callback, reconciler), so it re-joins this trace instead of starting a new one. */
+    traceId: text('trace_id'),
   },
   (t) => [
     uniqueIndex('attempts_one_open_per_charge')

@@ -16,3 +16,4 @@ export * from './service.ts';
 export * from './prng.ts';
 export * from './storage.ts';
 export * from './sheet.ts';
+export * from './tracelog.ts';

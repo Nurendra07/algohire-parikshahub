@@ -8,6 +8,20 @@
       "when": 1796486130914,
       "tag": "0000_red_captain_universe",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796492135666,
+      "tag": "0001_pink_zarda",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796492580746,
+      "tag": "0002_lying_sage",
+      "breakpoints": true
     }
   ]
 }

@@ -17,11 +17,13 @@ const log = createLogger('results-api');
 const redis = createRedis(env('REDIS_URL'));
 await clock.attach(redis);
 
-// The visible revision changes at most at a publication minute; cache it briefly.
-let cached: { at: number; revision: number | null } = { at: 0, revision: null };
+// The visible revision changes at most at a publication minute; cache it for
+// 250 ms of REAL time (monotonic). Bug found by scenario 14: timing the cache
+// with the platform clock froze it after the clock was moved back.
+let cached: { at: number; revision: number | null } = { at: -Infinity, revision: null };
 async function visible(): Promise<number | null> {
-  const now = clock.nowMs();
-  if (now - cached.at > 250) cached = { at: now, revision: await liveRevision(redis, now) };
+  const t = performance.now();
+  if (t - cached.at > 250) cached = { at: t, revision: await liveRevision(redis, clock.nowMs()) };
   return cached.revision;
 }
 

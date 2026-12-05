@@ -1,4 +1,4 @@
-import { bigint, index, integer, pgSchema, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, index, integer, jsonb, pgSchema, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { messagingTables } from '@ph/shared/tables';
 
 export const SCHEMA = 'notifications';
@@ -43,4 +43,26 @@ export const deliveries = s.table(
     deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('deliveries_once_per_channel').on(t.campaignId, t.applicationNo, t.channel), index('deliveries_status').on(t.campaignId, t.channel, t.status)],
+);
+
+/**
+ * Operator alerts ("someone is told"): corrupt sheets, messages that landed in a
+ * dead-letter queue. `key` de-duplicates: the same problem alerts once.
+ * audience: who must act (controller; hub:<hubId> for a rescan).
+ */
+export const alerts = s.table(
+  'alerts',
+  {
+    id: uuid('id').primaryKey(),
+    key: text('key').notNull().unique(),
+    kind: text('kind', { enum: ['corrupt_sheet', 'dead_letter_events', 'dead_letter_jobs'] }).notNull(),
+    severity: text('severity', { enum: ['warning', 'critical'] }).notNull(),
+    audience: text('audience').notNull(),
+    message: text('message').notNull(),
+    detail: jsonb('detail').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    ackedAt: timestamp('acked_at', { withTimezone: true }),
+    ackedBy: text('acked_by'),
+  },
+  (t) => [index('alerts_open').on(t.ackedAt, t.createdAt)],
 );

@@ -9,9 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { clock, createQueue, createWorker, env, every, HttpError, runService, setPlatformTime } from '@ph/shared';
-import { buildRevision, publishReadModel } from './build.ts';
-import { revKey, SCHEDULE } from './readmodel.ts';
-import { entries, inbox, outbox, revisions, SCHEMA } from './schema.ts';
+import { buildRevision, publishReadModel, rebuildRevision } from './build.ts';
+import { deliverDue, seedDepartments } from './departments.ts';
+import { metaKey, revKey, SCHEDULE } from './readmodel.ts';
+import { departments, deptNotifications, entries, inbox, outbox, revisions, SCHEMA, selections } from './schema.ts';
 
 const tables = { outbox, inbox };
 const QUEUE = 'results';
@@ -44,7 +45,10 @@ await runService({
       },
       { concurrency: 1, lockDurationMs: 120_000, log },
     );
+    void seedDepartments(db).catch((err) => log.error({ err }, 'department seed failed'));
     return [
+      // Department notices: deliver what is due (retries back off on the platform clock).
+      every(2_000, log, 'department delivery', () => deliverDue(db, log)),
       // Make sure every ready revision is in the read model (e.g. Redis was wiped,
       // or the builder died between the DB commit and the Redis write).
       every(60_000, log, 'read-model check', async () => {
@@ -72,7 +76,7 @@ await runService({
       () => w.close(),
     ];
   },
-  routes: (app, { db, redis }) => {
+  routes: (app, { db, redis, log }) => {
     app.post('/admin/publications', async (req, res) => {
       const b = z
         .object({ normVersion: z.number().int().optional(), publishAt: z.iso.datetime(), reason: z.string().min(1) })
@@ -132,12 +136,42 @@ await runService({
       res.json(rows.map((r) => ({ rank: r.rank, applicationNo: r.applicationNo, normalised: r.normalisedC / 100, raw: r.rawQ / 4, shift: r.shift, previousRank: r.prevRank })));
     });
 
+    // ----- departments -----
+    app.get('/admin/departments', async (_req, res) => {
+      const ds = await db.select().from(departments).orderBy(asc(departments.id));
+      const st = await db.select({ departmentId: deptNotifications.departmentId, status: deptNotifications.status, n: sql<number>`count(*)::int` }).from(deptNotifications).groupBy(deptNotifications.departmentId, deptNotifications.status);
+      res.json(ds.map(({ secret: _s, ...d }) => ({ ...d, notices: Object.fromEntries(st.filter((x) => x.departmentId === d.id).map((x) => [x.status, x.n])) })));
+    });
+    app.get('/admin/departments/:id/notifications', async (req, res) => {
+      const id = z.coerce.number().int().parse(req.params.id);
+      res.json(await db.select({ id: deptNotifications.id, revision: deptNotifications.revision, seq: deptNotifications.seq, status: deptNotifications.status, attempts: deptNotifications.attempts, nextAttemptAt: deptNotifications.nextAttemptAt, lastError: deptNotifications.lastError, deliveredAt: deptNotifications.deliveredAt }).from(deptNotifications).where(eq(deptNotifications.departmentId, id)).orderBy(asc(deptNotifications.seq)));
+    });
+    app.get('/departments/:id/selections', async (req, res) => {
+      const id = z.coerce.number().int().parse(req.params.id);
+      const { revision } = z.object({ revision: z.coerce.number().int() }).parse(req.query);
+      res.json(await db.select().from(selections).where(and(eq(selections.revision, revision), eq(selections.departmentId, id))).orderBy(asc(selections.rank)));
+    });
+
     // A sample of roll numbers from a revision (the load test uses it).
     app.get('/admin/publications/:revision/sample', async (req, res) => {
       const revision = z.coerce.number().int().parse(req.params.revision);
       const n = z.coerce.number().int().min(1).max(20_000).default(2_000).parse(req.query.n);
       const rows = await db.select({ applicationNo: entries.applicationNo }).from(entries).where(eq(entries.revision, revision)).orderBy(sql`random()`).limit(n);
       res.json(rows.map((r) => r.applicationNo));
+    });
+
+    // Scenario 18 (fault injection): the merit list of a revision is LOST, in
+    // Postgres and in the read model. Operator-only, like every /admin path.
+    app.post('/admin/publications/:revision/delete-merit', async (req, res) => {
+      const revision = z.coerce.number().int().parse(req.params.revision);
+      const del = await db.delete(entries).where(eq(entries.revision, revision)).returning({ n: entries.applicationNo });
+      await redis.del(revKey(revision), metaKey(revision));
+      await redis.zrem(SCHEDULE, String(revision));
+      res.json({ revision, deletedEntries: del.length });
+    });
+    // Rebuild a revision's merit list from history and prove it matches what was published.
+    app.post('/admin/publications/:revision/rebuild', async (req, res) => {
+      res.json(await rebuildRevision({ db, redis, log, scoringUrl: SCORING, applicationsUrl: APPLICATIONS }, z.coerce.number().int().parse(req.params.revision)));
     });
 
     app.post('/admin/read-model/rebuild', async (_req, res) => {

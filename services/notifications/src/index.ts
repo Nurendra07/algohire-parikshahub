@@ -15,7 +15,7 @@ import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { clock, createQueue, env, envInt, every, Events, HttpError, runService, streamFor } from '@ph/shared';
 import { QUEUES } from './send.ts';
-import { campaigns, deliveries, inbox, outbox, SCHEMA } from './schema.ts';
+import { alerts, campaigns, deliveries, inbox, outbox, SCHEMA } from './schema.ts';
 
 const tables = { outbox, inbox };
 const RESULTS = env('RESULTS_URL');
@@ -34,8 +34,26 @@ await runService({
   name: SCHEMA,
   tables,
   migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)),
-  subscribe: [streamFor('allocation')],
+  subscribe: [streamFor('allocation'), streamFor('scanning')],
   handlers: () => ({
+    // A sheet image that cannot be read: tell the controller and the hub to rescan it.
+    [Events.SheetReceived.type]: async (tx, e) => {
+      if (!Events.SheetReceived.is(e) || e.payload.status !== 'corrupt') return;
+      const p = e.payload;
+      await tx
+        .insert(alerts)
+        .values({
+          id: randomUUID(),
+          key: `corrupt-sheet:${p.sheetId}`,
+          kind: 'corrupt_sheet',
+          severity: 'warning',
+          audience: 'controller,hub',
+          message: `Sheet ${p.sheetId} in upload ${p.uploadId.slice(0, 8)} could not be read. It was recorded, nothing behind it was blocked; please rescan it.`,
+          detail: { sheetId: p.sheetId, uploadId: p.uploadId, imageKey: p.imageKey },
+          createdAt: clock.now(),
+        })
+        .onConflictDoNothing();
+    },
     // A seat moved (centre cancelled): tell that candidate once. One campaign per
     // amendment run; the delivery ledger is UNIQUE per candidate and channel.
     [Events.SeatChanged.type]: async (tx, e) => {
@@ -63,7 +81,39 @@ await runService({
       await queues.sms.add('send', { deliveryId: d.id }, { jobId: d.id, attempts: 10, backoff: { type: 'exponential', delay: 1_000 } });
     },
   }),
-  background: ({ db, log }) => [
+  background: ({ db, log, redis }) => [
+    // Dead-letter watcher: messages that kept failing must reach a person, not sit silently.
+    every(15_000, log, 'dead-letter watcher', async () => {
+      const found: { kind: 'dead_letter_events' | 'dead_letter_jobs'; name: string; n: number }[] = [];
+      for (let cursor = '0'; ; ) {
+        const [next, keys] = await redis.scan(cursor, 'MATCH', 'dlq:*', 'COUNT', 200);
+        for (const k of keys) found.push({ kind: 'dead_letter_events', name: k, n: await redis.xlen(k) });
+        cursor = next;
+        if (cursor === '0') break;
+      }
+      for (let cursor = '0'; ; ) {
+        const [next, keys] = await redis.scan(cursor, 'MATCH', 'bull:*-dlq:wait', 'COUNT', 200);
+        for (const k of keys) found.push({ kind: 'dead_letter_jobs', name: k.slice(5, -5), n: await redis.llen(k) });
+        cursor = next;
+        if (cursor === '0') break;
+      }
+      for (const f of found.filter((x) => x.n > 0)) {
+        // One alert per new high-water mark of each dead-letter queue.
+        await db
+          .insert(alerts)
+          .values({
+            id: randomUUID(),
+            key: `${f.kind}:${f.name}:${f.n}`,
+            kind: f.kind,
+            severity: 'critical',
+            audience: 'controller',
+            message: `${f.n} message(s) in dead-letter ${f.kind === 'dead_letter_events' ? 'stream' : 'queue'} ${f.name}. They were set aside so the rest kept flowing; inspect and replay them.`,
+            detail: { queue: f.name, count: f.n },
+            createdAt: clock.now(),
+          })
+          .onConflictDoNothing();
+      }
+    }),
     every(2_000, log, 'fallback + completion', async () => {
       const active = await db.select().from(campaigns).where(eq(campaigns.status, 'sending'));
       for (const c of active) {
@@ -133,6 +183,19 @@ await runService({
       await db.update(campaigns).set({ status: 'sending', recipients: total }).where(eq(campaigns.id, id));
       log.info({ campaign: id, recipients: total }, 'campaign planned');
       res.status(202).json({ campaignId: id, messageKey, text, recipients: total });
+    });
+
+    // ----- operator alerts -----
+    app.get('/admin/alerts', async (req, res) => {
+      const q = z.object({ audience: z.string().optional(), open: z.coerce.boolean().optional() }).parse(req.query);
+      const rows = await db.select().from(alerts).orderBy(sql`${alerts.createdAt} desc`).limit(200);
+      res.json(rows.filter((a) => (!q.audience || a.audience.split(',').includes(q.audience)) && (!q.open || !a.ackedAt)));
+    });
+    app.post('/admin/alerts/:id/ack', async (req, res) => {
+      const { by } = z.object({ by: z.string().min(1) }).parse(req.body);
+      const [a] = await db.update(alerts).set({ ackedAt: clock.now(), ackedBy: by }).where(eq(alerts.id, z.uuid().parse(req.params.id))).returning();
+      if (!a) throw new HttpError(404, 'alert not found');
+      res.json(a);
     });
 
     app.get('/admin/campaigns', async (req, res) => {

@@ -21,6 +21,11 @@ describe.skipIf(!SCORE)('scenario 11: a scoring worker crashes mid re-score', ()
     const live = prev.key.map((k: any, i: number) => ({ q: i + 1, ...k })).filter((k: any) => !k.dropped);
     const q = live[0];
 
+    // Normalisation waits for each shift's review queue (scenario 8 rule): clear it first.
+    for (const p of (await api(SCORE, '/review')).body as { sheetId: string; marks: string }[]) {
+      await api(SCORE, `/review/${p.sheetId}`, { marks: p.marks.replace(/\?/g, 'A'), reviewer: 'test-examiner' });
+    }
+
     // Arm the crash BEFORE the revision: the worker exits after 3,000 sheets
     // (shift 2 holds over 10,000), mid-chunk.
     const before = (await api(SCORE, '/admin/invariants')).body;

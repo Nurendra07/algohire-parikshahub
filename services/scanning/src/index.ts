@@ -116,6 +116,11 @@ await runService({
       res.json(await db.select({ id: uploads.id, hubId: uploads.hubId, batchId: uploads.batchId, status: uploads.status, receivedBytes: uploads.receivedBytes, totalBytes: uploads.totalBytes, ingestResult: uploads.ingestResult }).from(uploads).orderBy(desc(uploads.createdAt)).limit(50));
     });
 
+    // Event shapes this service has emitted, by version (scenario 17).
+    app.get('/admin/event-versions', async (_req, res) => {
+      res.json((await db.execute(sql`select type, version, count(*)::int as n from ${outbox} group by 1, 2 order by 1, 2`)).rows);
+    });
+
     app.get('/sheets/:sheetId', async (req, res) => {
       const [s] = await db.select().from(sheets).where(eq(sheets.sheetId, req.params.sheetId));
       if (!s) throw new HttpError(404, 'sheet not found');

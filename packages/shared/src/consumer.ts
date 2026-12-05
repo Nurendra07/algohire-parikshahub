@@ -13,8 +13,9 @@
 //    care must compare aggregate versions or timestamps themselves.
 import type { Redis } from 'ioredis';
 import { EnvelopeSchema, type Envelope } from './envelope.ts';
-import { toLatest } from './events.ts';
+import { pinsFromEnv, toLatest } from './events.ts';
 import { runWithTrace } from './trace.ts';
+import { recordSpans } from './tracelog.ts';
 import type { Db, Tx } from './db.ts';
 import type { MessagingTables } from './tables.ts';
 import type { Logger } from './logger.ts';
@@ -38,6 +39,7 @@ type StreamEntry = [id: string, fields: string[]];
 
 export function startConsumer(o: ConsumerOptions) {
   const maxDeliveries = o.maxDeliveries ?? 5;
+  const pins = pinsFromEnv();
   const claimIdleMs = o.claimIdleMs ?? 30_000;
   let running = true;
 
@@ -56,7 +58,7 @@ export function startConsumer(o: ConsumerOptions) {
     const raw = fields[fields.indexOf('event') + 1];
     let env: Envelope;
     try {
-      env = toLatest(EnvelopeSchema.parse(JSON.parse(raw ?? 'null')) as Envelope);
+      env = toLatest(EnvelopeSchema.parse(JSON.parse(raw ?? 'null')) as Envelope, pins);
     } catch (err) {
       o.log.error({ err, stream, id }, 'unreadable event; sending to DLQ');
       await deadLetter(stream, id, raw ?? '', String(err));
@@ -78,6 +80,7 @@ export function startConsumer(o: ConsumerOptions) {
           await handler(tx, env);
         }),
       );
+      await recordSpans(o.redis, [{ traceId: env.traceId, service: o.group, kind: 'event.handled', name: `${env.type} v${env.version}`, detail: { eventId: env.id } }]);
     }
     await o.redis.xack(stream, o.group, id);
   };
@@ -99,7 +102,7 @@ export function startConsumer(o: ConsumerOptions) {
     for (const [id, fields] of entries) {
       const raw = fields[fields.indexOf('event') + 1];
       try {
-        parsed.push(toLatest(EnvelopeSchema.parse(JSON.parse(raw ?? 'null')) as Envelope));
+        parsed.push(toLatest(EnvelopeSchema.parse(JSON.parse(raw ?? 'null')) as Envelope, pins));
       } catch {
         throw new Error(`unreadable event ${id}`); // let the per-event path dead-letter it
       }
@@ -118,6 +121,7 @@ export function startConsumer(o: ConsumerOptions) {
       }
     });
     await o.redis.xack(stream, o.group, ...entries.map(([id]) => id));
+    await recordSpans(o.redis, parsed.filter((env) => o.handlers[env.type]).map((env) => ({ traceId: env.traceId, service: o.group, kind: 'event.handled' as const, name: `${env.type} v${env.version}`, detail: { eventId: env.id } })));
   };
 
   const processEntries = async (stream: string, entries: StreamEntry[]) => {

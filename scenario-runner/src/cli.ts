@@ -24,6 +24,12 @@ const SCENARIOS: Scenario[] = [
   { n: 11, title: 'A scoring worker crashes during a re-score', file: 'tests/scenario-11-scoring-crash.test.ts', faults: 'scoring worker exits (code 137) after 3,000 sheets' },
   { n: 12, title: 'Results live at the announced minute; lookups from the read model only', file: 'tests/scenario-12-results.test.ts', faults: 'platform clock jumped to the minute; read model wiped and rebuilt; provisional key refused' },
   { n: 13, title: 'Notifications: SMS at 100/s with 2% silent loss, WhatsApp fallback, no duplicates', file: 'tests/scenario-13-notifications.test.ts', faults: 'SMS vendor rate limit 100/s + 2% silent drops; late WhatsApp receipts' },
+  { n: 14, title: 'Corrected revision after a wrong normalisation; departments notified, one down for a day', file: 'tests/scenario-14-corrected-revision.test.ts', faults: 'faulty shift-2 normalisation; two department endpoints down; platform clock +1 day' },
+  { n: 15, title: 'Late, out-of-order attendance; absent candidates flagged, not scored', file: 'tests/scenario-15-attendance.test.ts', faults: 'newer batch first, older batch later, duplicate batch, absent before upload' },
+  { n: 16, title: 'A corrupt sheet blocks nothing, and someone is told', file: 'tests/scenario-16-corrupt-sheet.test.ts', faults: 'corrupt sheets in a batch; a poison event in the live stream' },
+  { n: 17, title: 'An event changes shape: v1 and v2 producers and consumers side by side', file: 'tests/scenario-17-event-versions.test.ts', faults: 'legacy v1 ingest worker + new v2 worker on one queue; consumer pinned to v1' },
+  { n: 18, title: 'The merit list is deleted and rebuilt from history; it matches exactly', file: 'tests/scenario-18-merit-rebuild.test.ts', faults: 'merit list deleted from Postgres and the read model' },
+  { n: 91, title: 'Tracing: one id across HTTP, events and jobs in every service', file: 'tests/tracing.test.ts', faults: '(none: observability)' },
   { n: 90, title: 'Property: invariants 2-3 (allocation, 150 random action sequences) and 4 (uploads, live)', file: 'services/allocation/src/allocation.property.test.ts tests/property-04-uploads.test.ts', faults: 'random sequences: apply/open/cancel/allocate; upload/break+resume/two hubs' },
   { n: 9, title: '12,000 objections filed and paid; upheld ones refunded exactly once', file: 'tests/scenario-09-objections.test.ts', faults: 'a decision sent twice; refunds checked against the gateway ledger' },
   { n: 10, title: 'Revised key: re-score, re-normalise, explain the change', file: 'tests/scenario-10-revised-key.test.ts', faults: 'review queue blocks normalisation until resolved' },
@@ -81,7 +87,22 @@ async function main() {
   if (cmd === 'list') {
     console.log('Scenarios:');
     for (const s of SCENARIOS) console.log(`  ${String(s.n).padStart(2)}  ${s.title}\n      faults: ${s.faults}`);
-    console.log('\nUsage: runner scenario <n> [--seed N] | runner property [--seed N] | runner all [--seed N] | runner invariants | runner candidates');
+    console.log('\nUsage: runner scenario <n> [--seed N] | runner property [--seed N] | runner all [--seed N] | runner invariants | runner candidates | runner trace <traceId>');
+    return;
+  }
+  if (cmd === 'trace') {
+    const id = process.argv[3];
+    if (!id) {
+      console.error('usage: runner trace <traceId>');
+      process.exit(2);
+    }
+    const { Redis } = await import('ioredis');
+    const { readTrace } = await import('@ph/shared');
+    const redis = new Redis(process.env.REDIS_URL!);
+    const spans = await readTrace(redis, id);
+    redis.disconnect();
+    if (spans.length === 0) console.log(`no spans for trace ${id} (traces are kept for 1 day)`);
+    for (const s of spans) console.log(`${s.at}  ${s.service.padEnd(24)} ${s.kind.padEnd(16)} ${s.name}`);
     return;
   }
   if (cmd === 'candidates') {

@@ -32,7 +32,7 @@ const w = createWorker<Job>(
     const j = job.data;
     if (j.kind === 'chunk') return scoreChunk(deps, j.runId, j.chunkNo);
     try {
-      return await normalise(deps, j.runId, j.reason);
+      return await normalise(deps, j.runId, j.reason, j.faultyShift);
     } catch (err) {
       // Record WHY the saga is waiting, so operators (and the run endpoint) can see it.
       if (j.runId) await db.update(rescoreRuns).set({ lastError: String((err as Error).message) }).where(eq(rescoreRuns.id, j.runId));

@@ -145,10 +145,7 @@ export const AdmitCardInvalidated = defineEvent(
  * status: read (marks available) | needs_review (some marks unreadable) |
  *         corrupt (file unusable).
  */
-export const SheetReceived = defineEvent(
-  'scanning.sheet_received',
-  1,
-  z.object({
+const SheetReceivedV1Schema = z.object({
     sheetId: z.string(),
     applicationNo: z.number().int().nullable(),
     shift: z.number().int().nullable(),
@@ -158,7 +155,19 @@ export const SheetReceived = defineEvent(
     imageKey: z.string(),
     sha256: z.string(),
     uploadId: z.uuid(),
-  }),
+  });
+export const SheetReceivedV1 = defineEvent('scanning.sheet_received', 1, SheetReceivedV1Schema);
+
+/**
+ * v2 (scenario 17) adds the hub that uploaded the sheet. Additive, so v1-only
+ * consumers keep working; v1 messages are upcast with hubId 'unknown'.
+ * Rollout rule: consumers learn a version before any producer emits it.
+ */
+export const SheetReceived = defineEvent(
+  'scanning.sheet_received',
+  2,
+  SheetReceivedV1Schema.extend({ hubId: z.string() }),
+  (prev: z.infer<typeof SheetReceivedV1Schema>) => ({ ...prev, hubId: 'unknown' }),
 );
 
 // ---------- scoring ----------

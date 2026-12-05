@@ -32,3 +32,14 @@ describe('event versioning', () => {
     expect(() => V2.make({ producer: 't', aggregateId: 'a', payload: { first: 1 } as never })).toThrow();
   });
 });
+
+describe('pinned (not yet upgraded) consumers', () => {
+  it('a consumer pinned to v1 reads a v2 message in its v1 shape (additive change)', () => {
+    const env = V2.make({ producer: 't', aggregateId: 'a', payload: { first: 'A', last: 'B' } });
+    // test.person v2 is not additive over v1 (name -> first/last), so a v1-pinned reader rejects it...
+    expect(() => toLatest(env, { 'test.person': 1 })).toThrow();
+    // ...while an additive change passes: v2 payload + extra field, read by the v2 reader.
+    const extra = { ...env, payload: { first: 'A', last: 'B', middle: 'C' } };
+    expect(toLatest(extra, { 'test.person': 2 }).payload).toEqual({ first: 'A', last: 'B' });
+  });
+});

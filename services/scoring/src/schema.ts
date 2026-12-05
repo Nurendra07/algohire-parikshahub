@@ -28,11 +28,18 @@ export const sheets = s.table(
     sheetId: text('sheet_id').primaryKey(),
     applicationNo: bigint('application_no', { mode: 'number' }),
     shift: integer('shift'),
-    status: text('status', { enum: ['read', 'needs_review', 'resolved', 'corrupt'] }).notNull(),
+    status: text('status', { enum: ['read', 'needs_review', 'resolved', 'corrupt', 'flagged'] }).notNull(),
+    /** Why a sheet is flagged and not scored: marked_absent | shift_mismatch. */
+    flagReason: text('flag_reason'),
+    flaggedAt: timestamp('flagged_at', { withTimezone: true }),
+    /** The status to restore if a later attendance record clears the flag. */
+    statusBeforeFlag: text('status_before_flag'),
     marks: text('marks'),
     unreadable: jsonb('unreadable').$type<number[]>().notNull(),
     imageKey: text('image_key').notNull(),
     sha256: text('sha256').notNull(),
+    /** From scanning.sheet_received v2 ('unknown' when upcast from v1). */
+    hubId: text('hub_id'),
     reviewedBy: text('reviewed_by'),
     reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
   },
@@ -141,3 +148,17 @@ export const objections = s.table(
   },
   (t) => [uniqueIndex('objections_once_per_question').on(t.applicationNo, t.shift, t.question), index('objections_question').on(t.shift, t.question, t.status)],
 );
+
+/**
+ * Attendance as recorded AT THE CENTRE. Centres go offline, so records arrive
+ * hours late and out of order: the newest recordedAt (the centre's clock)
+ * wins, never the arrival order. One current record per candidate.
+ */
+export const attendance = s.table('attendance', {
+  applicationNo: bigint('application_no', { mode: 'number' }).primaryKey(),
+  shift: integer('shift').notNull(),
+  centreId: integer('centre_id').notNull(),
+  status: text('status', { enum: ['present', 'absent'] }).notNull(),
+  recordedAt: timestamp('recorded_at', { withTimezone: true, precision: 3 }).notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
+});

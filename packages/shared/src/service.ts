@@ -12,6 +12,8 @@ import { createDb, runMigrations, type Db } from './db.ts';
 import { streamFor } from './envelope.ts';
 import { createApp, errorHandler } from './http.ts';
 import { createLogger, type Logger } from './logger.ts';
+import { getTraceId } from './trace.ts';
+import { recordSpans } from './tracelog.ts';
 import { startRelay } from './outbox.ts';
 import { createRedis } from './redis.ts';
 import type { MessagingTables } from './tables.ts';
@@ -66,6 +68,16 @@ export async function runService(def: ServiceDef): Promise<void> {
     stops.push(...(def.background?.(ctx) ?? []));
 
     const app = createApp(def.name, { jsonLimit: def.jsonLimit });
+    // Trace span for every request that changes something.
+    app.use((req, res, next) => {
+      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+        const traceId = getTraceId();
+        res.on('finish', () => {
+          if (traceId) void recordSpans(redis, [{ traceId, service: def.name, kind: 'http', name: `${req.method} ${req.path} -> ${res.statusCode}` }]);
+        });
+      }
+      next();
+    });
     def.routes(app, ctx);
     app.use(errorHandler(log));
     const port = envInt('PORT', 3000);

@@ -6,7 +6,8 @@
 //    so it can be inspected and replayed, never silently lost
 //  - traceId travels inside job data and is restored in the worker
 import { Queue, Worker, type Job, type JobsOptions } from 'bullmq';
-import { bullConnection } from './redis.ts';
+import { bullConnection, createRedis } from './redis.ts';
+import { recordSpans } from './tracelog.ts';
 import { getTraceId, newTraceId, runWithTrace } from './trace.ts';
 import type { Logger } from './logger.ts';
 
@@ -39,7 +40,24 @@ export function createWorker<T>(
   opts: { concurrency?: number; lockDurationMs?: number; log: Logger; limiter?: { max: number; duration: number } },
 ) {
   const dlq = new Queue(`${name}-dlq`, { connection: bullConnection(redisUrl) });
-  const worker = new Worker<Traced<T>>(name, (job) => runWithTrace(job.data.traceId, () => processor(job)), {
+  const traceRedis = createRedis(redisUrl);
+  const span = (job: Job<Traced<T>>, kind: 'job.start' | 'job.done' | 'job.failed', detail: Record<string, unknown> = {}) =>
+    recordSpans(traceRedis, [{ traceId: job.data.traceId, service: `worker:${name}`, kind, name: `${name}/${job.name}`, detail: { jobId: job.id, attempt: job.attemptsMade + 1, ...detail } }]);
+  const worker = new Worker<Traced<T>>(
+    name,
+    (job) =>
+      runWithTrace(job.data.traceId, async () => {
+        await span(job, 'job.start');
+        try {
+          const r = await processor(job);
+          await span(job, 'job.done');
+          return r;
+        } catch (err) {
+          await span(job, 'job.failed', { error: String((err as Error).message).slice(0, 200) });
+          throw err;
+        }
+      }),
+    {
     connection: bullConnection(redisUrl),
     concurrency: opts.concurrency ?? 4,
     // How long a job may run before BullMQ treats its worker as dead and
@@ -65,6 +83,7 @@ export function createWorker<T>(
     close: async () => {
       await worker.close();
       await dlq.close();
+      traceRedis.disconnect();
     },
   };
 }

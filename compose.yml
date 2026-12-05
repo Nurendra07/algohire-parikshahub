@@ -155,6 +155,9 @@ services:
       <<: *node-env
       PORT: "3000"
       DATABASE_URL: postgres://svc_results:${DB_PW_RESULTS:-results_local_pw}@postgres:5432/parikshahub
+      DEPT_WEBHOOK_BASE: http://sim-department:4000
+      DEPT_SECRET_SEED: ${DEPT_SECRET_SEED:-local-dept-secret-seed}
+      DEPT_RETRY_BASE_MS: "30000"
       SCORING_URL: http://scoring:3000
       APPLICATIONS_URL: http://applications:3000
     ports: ["127.0.0.1:3107:3000"]
@@ -182,6 +185,8 @@ services:
       <<: *node-env
       PORT: "3000"
       DATABASE_URL: postgres://svc_notifications:${DB_PW_NOTIFICATIONS:-notifications_local_pw}@postgres:5432/parikshahub
+      # Scenario 17: this consumer is NOT upgraded yet; it reads sheet_received as v1.
+      EVENT_PIN: scanning.sheet_received@1
       NOTICE_RECEIPT_TIMEOUT_MS: ${NOTICE_RECEIPT_TIMEOUT_MS:-20000}
       RESULTS_URL: http://results:3000
       APPLICATIONS_URL: http://applications:3000
@@ -196,6 +201,7 @@ services:
       PORT: "3000"
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SESSION_SECRET: ${SESSION_SECRET:-local-dev-session-secret-not-for-production}
+      REDIS_URL: redis://redis:6379
       DEMO_STAFF: ${DEMO_STAFF:-controller:controller-demo,reviewer:reviewer-demo,hub:hub-demo,department:department-demo}
       APPLICATIONS_URL: http://applications:3000
       PAYMENTS_URL: http://payments:3000
@@ -240,6 +246,20 @@ services:
     environment:
       <<: *node-env
       DATABASE_URL: postgres://svc_scanning:${DB_PW_SCANNING:-scanning_local_pw}@postgres:5432/parikshahub
+      SHEET_EVENT_VERSION: "2"
+    depends_on:
+      <<: *after-bootstrap
+      scanning: { condition: service_started }
+
+  # Scenario 17: the OLD ingest worker, still on scanning.sheet_received v1, runs
+  # side by side with the new one (same queue). Remove once the rollout is done.
+  worker-ingest-legacy:
+    <<: *node
+    command: ["node", "--import", "tsx", "workers/ingest/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_scanning:${DB_PW_SCANNING:-scanning_local_pw}@postgres:5432/parikshahub
+      SHEET_EVENT_VERSION: "1"
     depends_on:
       <<: *after-bootstrap
       scanning: { condition: service_started }
@@ -268,6 +288,14 @@ services:
       notifications: { condition: service_started }
 
   # ---------- simulators ----------
+  sim-department:
+    <<: *node
+    command: ["node", "--import", "tsx", "simulators/department/src/index.ts"]
+    environment:
+      PORT: "4000"
+      DEPT_SECRET_SEED: ${DEPT_SECRET_SEED:-local-dept-secret-seed}
+    ports: ["127.0.0.1:4004:4000"]
+
   sim-messaging:
     <<: *node
     command: ["node", "--import", "tsx", "simulators/messaging/src/index.ts"]
@@ -358,6 +386,7 @@ services:
       RESULTS_API_URL: http://results-api:3000
       NOTIFICATIONS_URL: http://notifications:3000
       SIM_MESSAGING_URL: http://sim-messaging:4000
+      SIM_DEPARTMENT_URL: http://sim-department:4000
       SIM_HUB_URL: http://sim-scan-hub:4000
       SIM_GATEWAY_URL: http://sim-gateway:4000
     depends_on: *after-bootstrap
@@ -382,6 +411,7 @@ services:
       RESULTS_API_URL: http://results-api:3000
       NOTIFICATIONS_URL: http://notifications:3000
       SIM_MESSAGING_URL: http://sim-messaging:4000
+      SIM_DEPARTMENT_URL: http://sim-department:4000
       SIM_HUB_URL: http://sim-scan-hub:4000
       SIM_GATEWAY_URL: http://sim-gateway:4000
     depends_on: *after-bootstrap

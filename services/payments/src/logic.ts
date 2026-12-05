@@ -10,7 +10,7 @@
 //         capture, refunded exactly once (refunds UNIQUE per attempt).
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
-import { addToOutbox, clock, Events, HttpError, type ServiceContext, type Tx } from '@ph/shared';
+import { addToOutbox, clock, Events, getTraceId, HttpError, runWithTrace, type ServiceContext, type Tx } from '@ph/shared';
 import type { GatewayClient } from './gateway.ts';
 import { attempts, charges, refunds, SCHEMA } from './schema.ts';
 
@@ -81,6 +81,7 @@ export function makePayments(ctx: ServiceContext, gw: GatewayClient) {
         status: 'initiated',
         createdAt: now,
         updatedAt: now,
+        traceId: getTraceId() ?? null,
       });
     } catch (err) {
       // Another request opened an attempt a moment ago. Don't start a second charge.
@@ -128,6 +129,14 @@ export function makePayments(ctx: ServiceContext, gw: GatewayClient) {
 
   /** The gateway confirmed money was captured for this attempt. */
   async function applySuccess(attemptId: string, txnId: string) {
+    // Re-join the trace of the request that started this attempt (the callback or
+    // the reconciler that confirms it is a different request).
+    const [pre] = await db.select({ traceId: attempts.traceId }).from(attempts).where(eq(attempts.id, attemptId));
+    if (pre?.traceId) return runWithTrace(pre.traceId, () => applySuccessTx(attemptId, txnId));
+    return applySuccessTx(attemptId, txnId);
+  }
+
+  async function applySuccessTx(attemptId: string, txnId: string) {
     await db.transaction(async (tx) => {
       const [a] = await tx.select().from(attempts).where(eq(attempts.id, attemptId)).for('update');
       if (!a || a.status === 'succeeded') return; // duplicate or late confirmation: no-op

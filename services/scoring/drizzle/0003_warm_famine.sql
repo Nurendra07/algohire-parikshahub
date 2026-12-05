@@ -1,0 +1,1 @@
+ALTER TABLE "scoring"."sheets" ADD COLUMN "hub_id" text;

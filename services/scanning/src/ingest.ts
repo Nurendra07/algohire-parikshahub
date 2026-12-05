@@ -17,6 +17,8 @@ import { inbox, outbox, SCHEMA, sheetConflicts, sheets, uploadParts, uploads } f
 
 export const SHEETS_BUCKET = 'sheets';
 export const INGEST_QUEUE = 'ingest';
+/** Which shape of scanning.sheet_received this process emits (1 = legacy, 2 = current). */
+const EMIT_VERSION = Number(process.env.SHEET_EVENT_VERSION ?? 2);
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 export type IngestResult = { sheets: number; new: number; duplicates: number; conflicts: number; needsReview: number; corrupt: number };
@@ -101,11 +103,8 @@ export async function ingestUpload(db: Db, storage: Storage, log: Logger, upload
       await addManyToOutbox(
         tx,
         { outbox, inbox },
-        newRows.map((r) =>
-          Events.SheetReceived.make({
-            producer: SCHEMA,
-            aggregateId: r.row.sheetId,
-            payload: {
+        newRows.map((r) => {
+          const payload = {
               sheetId: r.row.sheetId,
               applicationNo: r.row.applicationNo,
               shift: r.row.shift,
@@ -115,9 +114,12 @@ export async function ingestUpload(db: Db, storage: Storage, log: Logger, upload
               imageKey: r.row.imageKey,
               sha256: r.row.sha256,
               uploadId,
-            },
-          }),
-        ),
+          };
+          // Scenario 17: an old (legacy) worker still emits v1; the new one emits v2.
+          return EMIT_VERSION === 1
+            ? Events.SheetReceivedV1.make({ producer: SCHEMA, aggregateId: r.row.sheetId, payload })
+            : Events.SheetReceived.make({ producer: SCHEMA, aggregateId: r.row.sheetId, payload: { ...payload, hubId: up.hubId } });
+        }),
       );
     });
   }

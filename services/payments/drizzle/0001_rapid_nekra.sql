@@ -1,0 +1,1 @@
+ALTER TABLE "payments"."attempts" ADD COLUMN "trace_id" text;

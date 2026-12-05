@@ -44,6 +44,8 @@ services:
     ports: !reset []
   sim-messaging:
     ports: !reset []
+  sim-department:
+    ports: !reset []
   gateway:
     ports: !reset []
     environment:

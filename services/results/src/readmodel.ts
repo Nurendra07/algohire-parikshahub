@@ -7,7 +7,7 @@
 //
 // A revision is added to the schedule only after its whole hash is written,
 // so a half-written revision can never be served. Which revision a lookup sees
-// is decided at request time: the highest revision whose publishAt <= now.
+// is decided at request time: the highest revision number whose publishAt <= now.
 // Nobody sees a result before the announced minute.
 import { createHash } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -50,8 +50,13 @@ export async function writeRevision(
   await redis.zadd(SCHEDULE, meta.publishAt.getTime(), String(revision));
 }
 
-/** The revision visible at `nowMs`, or null when nothing is published yet. */
+/**
+ * The revision visible at `nowMs`: the HIGHEST revision number whose
+ * publishAt has passed, or null when nothing is published yet. Highest number,
+ * not latest time: a correction (revision N+1) must win over an older revision
+ * that happened to be scheduled for a later minute.
+ */
 export async function liveRevision(redis: Redis, nowMs: number): Promise<number | null> {
-  const r = await redis.zrevrangebyscore(SCHEDULE, nowMs, '-inf', 'LIMIT', 0, 1);
-  return r[0] ? Number(r[0]) : null;
+  const due = await redis.zrangebyscore(SCHEDULE, '-inf', nowMs);
+  return due.length ? Math.max(...due.map(Number)) : null;
 }
