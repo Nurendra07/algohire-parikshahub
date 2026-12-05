@@ -1,0 +1,1 @@
+ALTER TABLE "admitcards"."card_runs" ADD COLUMN "centre_id" integer;

@@ -1,0 +1,25 @@
+{
+  "name": "@ph/admitcards",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./schema": "./src/schema.ts",
+    "./generate": "./src/generate.ts"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@ph/shared": "*",
+    "drizzle-orm": "^0.45.4",
+    "pdfkit": "^0.21.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "^0.17.7",
+    "@types/qrcode": "^1.5.6"
+  }
+}
