@@ -8,4 +8,6 @@ RUN chown node:node /app
 USER node
 COPY --chown=node:node . .
 RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 npm ci --include=dev --no-audit --no-fund
+# The web UI (React + Vite) is built into web/dist and served by the gateway.
+RUN npm run build -w web
 CMD ["node", "-e", "console.log('set a command in compose.yml')"]

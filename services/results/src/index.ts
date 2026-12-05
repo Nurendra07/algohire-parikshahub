@@ -118,6 +118,20 @@ await runService({
       res.json({ items: rows, next: rows.length === q.limit ? rows[rows.length - 1]!.applicationNo : null });
     });
 
+    // The merit list of a revision in rank order (departments; no personal details).
+    app.get('/admin/publications/:revision/merit', async (req, res) => {
+      const revision = z.coerce.number().int().parse(req.params.revision);
+      const q = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(1_000).default(100) }).parse(req.query);
+      const rows = await db
+        .select({ rank: entries.rank, applicationNo: entries.applicationNo, normalisedC: entries.normalisedC, rawQ: entries.rawQ, shift: entries.shift, prevRank: entries.prevRank })
+        .from(entries)
+        .where(eq(entries.revision, revision))
+        .orderBy(asc(entries.rank))
+        .offset(q.offset)
+        .limit(q.limit);
+      res.json(rows.map((r) => ({ rank: r.rank, applicationNo: r.applicationNo, normalised: r.normalisedC / 100, raw: r.rawQ / 4, shift: r.shift, previousRank: r.prevRank })));
+    });
+
     // A sample of roll numbers from a revision (the load test uses it).
     app.get('/admin/publications/:revision/sample', async (req, res) => {
       const revision = z.coerce.number().int().parse(req.params.revision);

@@ -1,0 +1,248 @@
+// Gateway: the one entry point for the web UI. It serves the built React app
+// (web/dist) and a small role-based API under /api/gw. Every route checks the
+// session's role and calls the owning service's documented API, never a
+// database. A candidate can only ever see their OWN data (invariant 10): their
+// roll number and id come from the signed session, not from the request.
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import express, { type Request, type Response } from 'express';
+import { z } from 'zod';
+import { createApp, createLogger, env, envInt, errorHandler, HttpError } from '@ph/shared';
+import { checkStaff, COOKIE, cookieOf, issue, read, requireRole, sessionOf } from './auth.ts';
+
+const log = createLogger('gateway');
+const U = {
+  applications: env('APPLICATIONS_URL'),
+  payments: env('PAYMENTS_URL'),
+  allocation: env('ALLOCATION_URL'),
+  admitcards: env('ADMITCARDS_URL'),
+  scanning: env('SCANNING_URL'),
+  scoring: env('SCORING_URL'),
+  results: env('RESULTS_URL'),
+  resultsApi: env('RESULTS_API_URL'),
+  notifications: env('NOTIFICATIONS_URL'),
+  hub: env('SIM_HUB_URL'),
+};
+const SECURE = process.env.COOKIE_SECURE === 'true';
+
+/** Call a service; returns {status, body}. Never throws on 4xx. */
+async function call(base: string, path: string, init: { method?: string; body?: unknown } = {}) {
+  const r = await fetch(`${base}${path}`, {
+    method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
+    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const text = await r.text();
+  let body: any = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = { raw: text.slice(0, 200) };
+  }
+  return { status: r.status, body };
+}
+const pass = (res: Response, r: { status: number; body: unknown }) => res.status(r.status).json(r.body);
+const okOrNull = (r: { status: number; body: any }) => (r.status < 400 ? r.body : null);
+
+const app = createApp('gateway');
+
+// ---------- auth ----------
+function setSession(res: Response, token: string) {
+  res.setHeader('set-cookie', `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${SECURE ? '; Secure' : ''}`);
+}
+
+app.post('/api/gw/auth/candidate', async (req, res) => {
+  const { rollNo, dob } = z.object({ rollNo: z.coerce.number().int().positive(), dob: z.iso.date() }).parse(req.body);
+  const r = await call(U.applications, '/applications/lookup-by-no', { body: { nos: [rollNo] } });
+  const a = (r.body as { id: string; applicationNo: number; dob: string }[] | null)?.[0];
+  // Same answer for "no such roll number" and "wrong date of birth": nothing to probe.
+  if (!a || a.dob !== dob) throw new HttpError(401, 'roll number and date of birth do not match');
+  setSession(res, issue({ role: 'candidate', name: `Roll ${rollNo}`, applicationNo: rollNo, applicationId: a.id, dob }));
+  res.json({ role: 'candidate', name: `Roll ${rollNo}` });
+});
+
+app.post('/api/gw/auth/staff', async (req, res) => {
+  const { username, password } = z.object({ username: z.string().min(1), password: z.string().min(1) }).parse(req.body);
+  const role = checkStaff(username, password);
+  if (!role) throw new HttpError(401, 'wrong username or password');
+  setSession(res, issue({ role, name: username }));
+  res.json({ role, name: username });
+});
+
+app.post('/api/gw/auth/logout', (_req, res) => {
+  res.setHeader('set-cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  res.json({ ok: true });
+});
+
+app.get('/api/gw/auth/me', (req, res) => {
+  const s = read(cookieOf(req));
+  if (!s) return void res.status(401).json({ error: 'not logged in' });
+  res.json({ role: s.role, name: s.name, applicationNo: s.applicationNo });
+});
+
+// ---------- public: the admit-card QR check (no login; masked details only) ----------
+app.get('/api/gw/verify/:cardId', async (req, res) => pass(res, await call(U.admitcards, `/verify/${z.uuid().parse(req.params.cardId)}`)));
+
+// ---------- candidate: only their own data ----------
+const cand = requireRole('candidate');
+
+app.get('/api/gw/me', cand, async (req, res) => {
+  const s = sessionOf(req);
+  const [application, payments, seat, card, marks, result] = await Promise.all([
+    call(U.applications, `/applications/${s.applicationId}`),
+    call(U.payments, `/payments/applications/${s.applicationId}`),
+    call(U.allocation, `/allocation/candidates/${s.applicationId}`),
+    call(U.admitcards, `/admit-cards/candidates/${s.applicationId}`),
+    call(U.scoring, `/candidates/${s.applicationNo}/marks`),
+    call(U.resultsApi, `/results/${s.applicationNo}?dob=${s.dob}`),
+  ]);
+  res.json({
+    application: okOrNull(application),
+    payments: okOrNull(payments),
+    seat: okOrNull(seat),
+    admitCard: card.body,
+    marks: okOrNull(marks),
+    result: result.body,
+  });
+});
+
+app.get('/api/gw/me/admit-card.pdf', cand, async (req, res) => {
+  const s = sessionOf(req);
+  const r = await fetch(`${U.admitcards}/admit-cards/candidates/${s.applicationId}/pdf`);
+  if (!r.ok) return void res.status(r.status).json(await r.json());
+  res.setHeader('content-type', 'application/pdf');
+  res.setHeader('content-disposition', r.headers.get('content-disposition') ?? 'inline');
+  res.send(Buffer.from(await r.arrayBuffer()));
+});
+
+app.post('/api/gw/me/pay', cand, async (req, res) => {
+  const s = sessionOf(req);
+  pass(res, await call(U.payments, '/payments', { body: { applicationId: s.applicationId, purpose: 'exam_fee' } }));
+});
+
+app.post('/api/gw/me/objections', cand, async (req, res) => {
+  const s = sessionOf(req);
+  const o = z.object({ shift: z.number().int(), question: z.number().int(), proposed: z.array(z.string()).min(1), reason: z.string().min(1) }).parse(req.body);
+  const filed = await call(U.scoring, '/objections', { body: { ...o, applicationId: s.applicationId, applicationNo: s.applicationNo } });
+  if (filed.status >= 400) return void pass(res, filed);
+  // Pay the Rs 100 fee (the charge appears once payments has the event; retry briefly).
+  let paid = { status: 409, body: null as unknown };
+  for (let i = 0; i < 20 && paid.status === 409; i++) {
+    paid = await call(U.payments, '/payments', { body: { applicationId: s.applicationId, purpose: 'objection', reference: filed.body.objectionId } });
+    if (paid.status === 409) await new Promise((r) => setTimeout(r, 300));
+  }
+  res.json({ objection: filed.body, payment: paid.body });
+});
+
+app.get('/api/gw/me/objections/:id', cand, async (req, res) => pass(res, await call(U.scoring, `/objections/${z.uuid().parse(req.params.id)}`)));
+
+// ---------- controller (board operator) ----------
+const ctl = requireRole('controller');
+
+app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
+  const inv = async (name: string, base: string) => {
+    const t0 = performance.now();
+    const r = await call(base, '/admin/invariants').catch((err) => ({ status: 503, body: { ok: false, error: String(err) } }));
+    return { name, ok: r.body?.ok === true, ms: Math.round(performance.now() - t0) };
+  };
+  const [runs, cardRuns, pubs, clock, norm, k1, k2, k3, invariants] = await Promise.all([
+    call(U.allocation, '/allocation/runs'),
+    call(U.admitcards, '/admin/card-runs'),
+    call(U.results, '/admin/publications'),
+    call(U.results, '/admin/clock'),
+    call(U.scoring, '/normalisations/latest'),
+    call(U.scoring, '/keys/1'),
+    call(U.scoring, '/keys/2'),
+    call(U.scoring, '/keys/3'),
+    Promise.all([
+      inv('payments (1)', U.payments),
+      inv('allocation (2, 3)', U.allocation),
+      inv('admit cards (8)', U.admitcards),
+      inv('scanning (4)', U.scanning),
+      inv('scoring (4, 5)', U.scoring),
+      inv('results (6, 7)', U.results),
+      inv('notifications (9)', U.notifications),
+    ]),
+  ]);
+  const lastKey = (r: any) => (Array.isArray(r.body) && r.body.length ? { version: r.body.at(-1).version, status: r.body.at(-1).status } : null);
+  res.json({
+    clock: clock.body,
+    allocationRuns: (runs.body ?? []).slice(0, 5),
+    cardRuns: (cardRuns.body ?? []).slice(0, 5),
+    publications: (pubs.body ?? []).slice(0, 5),
+    normalisation: okOrNull(norm),
+    keys: { 1: lastKey(k1), 2: lastKey(k2), 3: lastKey(k3) },
+    invariants,
+  });
+});
+app.get('/api/gw/ctl/centres', ctl, async (_req, res) => pass(res, await call(U.allocation, '/allocation/centres')));
+app.post('/api/gw/ctl/allocation-runs', ctl, async (req, res) => pass(res, await call(U.allocation, '/allocation/runs', { body: { publish: z.object({ publish: z.boolean().default(true) }).parse(req.body ?? {}).publish } })));
+app.post('/api/gw/ctl/card-runs', ctl, async (req, res) => {
+  const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional() }).parse(req.body ?? {});
+  pass(res, await call(U.admitcards, '/admin/card-runs', { body: b }));
+});
+app.post('/api/gw/ctl/centres/:id/cancel', ctl, async (req, res) => {
+  pass(res, await call(U.allocation, `/admin/centres/${z.coerce.number().int().parse(req.params.id)}/cancel`, { body: { reason: 'centre_cancelled' } }));
+});
+app.post('/api/gw/ctl/keys/:shift/finalise', ctl, async (req, res) => {
+  const shift = z.coerce.number().int().min(1).max(3).parse(req.params.shift);
+  pass(res, await call(U.scoring, `/keys/${shift}/revisions`, { body: { status: 'final', reason: `final answer key, shift ${shift}` } }));
+});
+app.post('/api/gw/ctl/publications', ctl, async (req, res) => {
+  const b = z.object({ publishInMinutes: z.number().min(0).max(10_080).default(5), reason: z.string().min(1).default('Final result') }).parse(req.body ?? {});
+  const now = new Date((await call(U.results, '/admin/clock')).body.now);
+  pass(res, await call(U.results, '/admin/publications', { body: { publishAt: new Date(now.getTime() + b.publishInMinutes * 60_000).toISOString(), reason: b.reason } }));
+});
+app.post('/api/gw/ctl/clock', ctl, async (req, res) => {
+  pass(res, await call(U.results, '/admin/clock', { body: { now: z.object({ now: z.iso.datetime().nullable() }).parse(req.body).now } }));
+});
+app.post('/api/gw/ctl/faults/admitcards', ctl, async (req, res) => {
+  pass(res, await call(U.admitcards, '/admin/faults', { body: { crashAfter: z.object({ crashAfter: z.number().int().min(0) }).parse(req.body).crashAfter } }));
+});
+
+// ---------- reviewer (examiner) ----------
+const rev = requireRole('reviewer');
+app.get('/api/gw/rev/queue', rev, async (_req, res) => pass(res, await call(U.scoring, '/review')));
+app.post('/api/gw/rev/queue/:sheetId', rev, async (req, res) => {
+  const { marks } = z.object({ marks: z.string() }).parse(req.body);
+  pass(res, await call(U.scoring, `/review/${encodeURIComponent(String(req.params.sheetId))}`, { body: { marks, reviewer: sessionOf(req).name } }));
+});
+app.get('/api/gw/rev/objections', rev, async (_req, res) => pass(res, await call(U.scoring, '/objections')));
+app.post('/api/gw/rev/objections/decide', rev, async (req, res) => {
+  const b = z.object({ shift: z.number().int(), question: z.number().int(), upheld: z.boolean() }).parse(req.body);
+  pass(res, await call(U.scoring, '/objections/decisions', { body: b }));
+});
+
+// ---------- scanning hub operator ----------
+const hub = requireRole('hub');
+app.post('/api/gw/hub/upload', hub, async (req, res) => {
+  const b = z
+    .object({ sheets: z.number().int().min(1).max(20_000), shift: z.number().int().min(1).max(3), startApplicationNo: z.number().int().positive(), seed: z.number().int(), breakAfterBytes: z.number().int().positive().optional(), resumeUploadId: z.uuid().optional(), unreadableRate: z.number().min(0).max(1).default(0), chunkBytes: z.number().int().min(256).max(4_194_304).default(4_096) })
+    .parse(req.body);
+  pass(res, await call(U.hub, '/admin/upload', { body: { ...b, hubId: `hub-${sessionOf(req).name}` } }));
+});
+app.get('/api/gw/hub/uploads', hub, async (_req, res) => pass(res, await call(U.scanning, '/uploads')));
+
+// ---------- recruiting department ----------
+const dept = requireRole('department');
+app.get('/api/gw/dept/merit', dept, async (req, res) => {
+  const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(500).default(50), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
+  const live = await call(U.resultsApi, '/results');
+  if (!live.body?.published) return void res.json({ published: false });
+  const merit = await call(U.results, `/admin/publications/${live.body.revision}/merit?limit=${limit}&offset=${offset}`);
+  res.json({ published: true, revision: live.body.revision, reason: live.body.reason, total: live.body.total, rows: merit.body });
+});
+
+// ---------- the web app ----------
+const dist = fileURLToPath(new URL('../../../web/dist', import.meta.url));
+if (existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get(/^(?!\/api\/).*/, (_req: Request, res: Response) => res.sendFile(`${dist}/index.html`));
+} else {
+  log.warn({ dist }, 'web/dist not built: only the API is served');
+}
+
+app.use(errorHandler(log));
+const port = envInt('PORT', 3000);
+app.listen(port, () => log.info({ port }, 'gateway listening'));

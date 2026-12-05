@@ -44,6 +44,11 @@ services:
     ports: !reset []
   sim-messaging:
     ports: !reset []
+  gateway:
+    ports: !reset []
+    environment:
+      COOKIE_SECURE: "true"
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env.prod}
   sim-gateway:
     ports: !reset []
   sim-scan-hub:

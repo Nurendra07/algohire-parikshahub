@@ -81,7 +81,31 @@ async function main() {
   if (cmd === 'list') {
     console.log('Scenarios:');
     for (const s of SCENARIOS) console.log(`  ${String(s.n).padStart(2)}  ${s.title}\n      faults: ${s.faults}`);
-    console.log('\nUsage: runner scenario <n> [--seed N] | runner property [--seed N] | runner all [--seed N] | runner invariants');
+    console.log('\nUsage: runner scenario <n> [--seed N] | runner property [--seed N] | runner all [--seed N] | runner invariants | runner candidates');
+    return;
+  }
+  if (cmd === 'candidates') {
+    // Demo candidate logins for the web UI (roll number + date of birth).
+    const j = async (url: string, body?: unknown) =>
+      (await fetch(url, body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() as Promise<any>;
+    const runs = (await j(`${process.env.ALLOCATION_URL}/allocation/runs`)) as any[];
+    const cur = runs.find((r) => r.isCurrent);
+    if (!cur) {
+      console.log('No published allocation yet (demo-seed is still running?): docker compose logs -f demo-seed');
+      return;
+    }
+    // Prefer candidates with a published result, then anyone with a seat.
+    let nos: number[] = [];
+    const live = await j(`${process.env.RESULTS_API_URL}/results`).catch(() => ({ published: false }));
+    if (live.published) nos = ((await j(`${process.env.RESULTS_URL}/admin/publications/${live.revision}/merit?limit=40`)) as any[]).map((r) => r.applicationNo).filter((n) => n <= 900_000);
+    if (nos.length < 5) nos.push(...Array.from({ length: 10 }, (_, i) => 1 + i * 7919));
+    const people = (await j(`${process.env.APPLICATIONS_URL}/applications/lookup-by-no`, { nos })) as any[];
+    console.log('Demo candidate logins (web UI: http://localhost:8000):');
+    for (const p of people.slice(0, 8)) {
+      const card = await j(`${process.env.ADMITCARDS_URL}/admit-cards/candidates/${p.id}`);
+      const res = live.published ? await j(`${process.env.RESULTS_API_URL}/results/${p.applicationNo}?dob=${p.dob}`) : null;
+      console.log(`  roll ${String(p.applicationNo).padEnd(7)} dob ${p.dob}   card: ${card.status ?? 'not released'}   result: ${res?.rank ? `rank ${res.rank}` : 'none'}`);
+    }
     return;
   }
   if (cmd === 'invariants') {

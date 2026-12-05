@@ -57,7 +57,8 @@
 		reverse_proxy sim-gateway:4000
 	}
 
+	# Web UI and its role-based API.
 	handle {
-		respond "ParikshaHub is running. API under /api/<service>/." 200
+		reverse_proxy gateway:3000
 	}
 }

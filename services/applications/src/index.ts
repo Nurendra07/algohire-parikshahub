@@ -144,7 +144,7 @@ await runService({
     app.post('/applications/lookup-by-no', async (req, res) => {
       const { nos } = z.object({ nos: z.array(z.number().int()).max(10_000) }).parse(req.body);
       if (nos.length === 0) return void res.json([]);
-      res.json(await db.select({ applicationNo: applications.applicationNo, dob: applications.dob, phone: applications.phone }).from(applications).where(inArray(applications.applicationNo, nos)));
+      res.json(await db.select({ id: applications.id, applicationNo: applications.applicationNo, dob: applications.dob, phone: applications.phone }).from(applications).where(inArray(applications.applicationNo, nos)));
     });
 
     // Update the photo (raw image bytes). Stored in object storage; the event

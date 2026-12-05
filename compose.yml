@@ -188,6 +188,27 @@ services:
     ports: ["127.0.0.1:3120:3000"]
     depends_on: *after-bootstrap
 
+  # Web UI + role-based API (/api/gw): the only thing a browser talks to.
+  gateway:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/gateway/src/index.ts"]
+    environment:
+      PORT: "3000"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SESSION_SECRET: ${SESSION_SECRET:-local-dev-session-secret-not-for-production}
+      DEMO_STAFF: ${DEMO_STAFF:-controller:controller-demo,reviewer:reviewer-demo,hub:hub-demo,department:department-demo}
+      APPLICATIONS_URL: http://applications:3000
+      PAYMENTS_URL: http://payments:3000
+      ALLOCATION_URL: http://allocation:3000
+      ADMITCARDS_URL: http://admitcards:3000
+      SCANNING_URL: http://scanning:3000
+      SCORING_URL: http://scoring:3000
+      RESULTS_URL: http://results:3000
+      RESULTS_API_URL: http://results-api:3000
+      NOTIFICATIONS_URL: http://notifications:3000
+      SIM_HUB_URL: http://sim-scan-hub:4000
+    ports: ["127.0.0.1:8000:3000"]
+
   # ---------- workers (scale with: docker compose up -d --scale worker-allocation=2) ----------
   worker-allocation:
     <<: *node

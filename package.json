@@ -8,6 +8,7 @@
     "workers/*",
     "simulators/*",
     "scenario-runner",
+    "web",
     "load"
   ],
   "scripts": {
