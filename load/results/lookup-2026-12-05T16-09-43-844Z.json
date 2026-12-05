@@ -1,0 +1,55 @@
+{
+  "target": "http://lb:8080",
+  "revision": 1,
+  "seconds": 10,
+  "stages": [
+    {
+      "connections": 10,
+      "reqPerSec": 3250,
+      "p50ms": 2,
+      "p99ms": 5,
+      "maxMs": 19,
+      "total": 32497,
+      "ok2xx": 29247,
+      "notFound": 3250,
+      "errors": 0,
+      "timeouts": 0
+    },
+    {
+      "connections": 50,
+      "reqPerSec": 3521,
+      "p50ms": 14,
+      "p99ms": 20,
+      "maxMs": 179,
+      "total": 35203,
+      "ok2xx": 31681,
+      "notFound": 3522,
+      "errors": 0,
+      "timeouts": 0
+    },
+    {
+      "connections": 100,
+      "reqPerSec": 3598,
+      "p50ms": 27,
+      "p99ms": 41,
+      "maxMs": 499,
+      "total": 35980,
+      "ok2xx": 32380,
+      "notFound": 3600,
+      "errors": 0,
+      "timeouts": 0
+    },
+    {
+      "connections": 200,
+      "reqPerSec": 3561,
+      "p50ms": 54,
+      "p99ms": 80,
+      "maxMs": 1959,
+      "total": 35607,
+      "ok2xx": 32039,
+      "notFound": 3568,
+      "errors": 0,
+      "timeouts": 0
+    }
+  ]
+}

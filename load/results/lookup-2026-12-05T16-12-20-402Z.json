@@ -1,0 +1,19 @@
+{
+  "target": "http://lb:8080",
+  "revision": 1,
+  "seconds": 15,
+  "stages": [
+    {
+      "connections": 100,
+      "reqPerSec": 3285,
+      "p50ms": 23,
+      "p99ms": 321,
+      "maxMs": 929,
+      "total": 49263,
+      "ok2xx": 44335,
+      "notFound": 4928,
+      "errors": 0,
+      "timeouts": 0
+    }
+  ]
+}

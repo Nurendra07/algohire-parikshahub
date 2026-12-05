@@ -1,0 +1,19 @@
+{
+  "target": "http://results-api:3000",
+  "revision": 1,
+  "seconds": 10,
+  "stages": [
+    {
+      "connections": 100,
+      "reqPerSec": 4059,
+      "p50ms": 24,
+      "p99ms": 39,
+      "maxMs": 54,
+      "total": 40582,
+      "ok2xx": 36522,
+      "notFound": 4060,
+      "errors": 0,
+      "timeouts": 0
+    }
+  ]
+}
