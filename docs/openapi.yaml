@@ -1,0 +1,460 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub API
+  version: 0.1.0
+  description: |
+    Public, operator and simulator endpoints of every ParikshaHub service.
+    In production every service sits behind Caddy at `/api/<service>/...`;
+    locally each service also listens on its own port (see README).
+
+    - Every request may carry `x-trace-id`; it is echoed back and follows the
+      request through events and jobs.
+    - `/admin/*` endpoints (operations, fault injection, invariant checks)
+      require the operator login (HTTP basic auth at Caddy).
+    - Errors are `{ "error": "<message>" }`; validation errors add `issues`.
+
+    Not built yet (see docs/solution.md): results, notifications, objections
+    and department endpoints.
+servers:
+  - url: https://parikshahub.vaskuriindustries.com
+    description: Live deployment
+  - url: http://localhost
+    description: Local (use the per-service ports from the README, without the /api/<service> prefix)
+security: []
+components:
+  securitySchemes:
+    operator:
+      type: http
+      scheme: basic
+      description: Operator login, enforced by Caddy on every /admin path.
+  parameters:
+    TraceId:
+      name: x-trace-id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 100 }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        issues: { type: array, items: { type: object } }
+    InvariantReport:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, description: true when every checked invariant holds }
+      additionalProperties: true
+    NewApplication:
+      type: object
+      required: [name, dob, email, phone, category, districtPrefs]
+      properties:
+        name: { type: string, maxLength: 120 }
+        dob: { type: string, format: date }
+        email: { type: string, format: email }
+        phone: { type: string, pattern: '^[0-9]{10}$' }
+        category: { type: string }
+        waiverEligible: { type: boolean, default: false }
+        districtPrefs: { type: array, items: { type: integer, minimum: 1, maximum: 30 }, minItems: 3, maxItems: 3 }
+        needsGroundFloor: { type: boolean, default: false }
+        needsScribe: { type: boolean, default: false }
+    PaymentResult:
+      type: object
+      properties:
+        status: { type: string, enum: [pending, paid, waived] }
+        chargeId: { type: string, format: uuid }
+        attemptId: { type: string, format: uuid }
+    ManifestEntry:
+      type: object
+      required: [sheetId, length, sha256]
+      properties:
+        sheetId: { type: string, description: barcode printed on the sheet }
+        length: { type: integer }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    Key:
+      type: object
+      required: [shift, answers]
+      properties:
+        shift: { type: integer, minimum: 1, maximum: 3 }
+        answers:
+          type: array
+          minItems: 150
+          maxItems: 150
+          items: { type: string, pattern: '^[ABCD](\|[ABCD])*$', description: "'B', or 'A|C' when several answers are correct" }
+        dropped: { type: array, items: { type: integer, minimum: 1, maximum: 150 } }
+        status: { type: string, enum: [provisional, final], default: provisional }
+        reason: { type: string }
+paths:
+  # ---------------- applications ----------------
+  /api/applications/applications:
+    post:
+      tags: [applications]
+      summary: Apply. Emits applications.submitted (and applications.confirmed when the fee is waived).
+      parameters: [{ $ref: '#/components/parameters/TraceId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/NewApplication' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { applicationId: { type: string, format: uuid }, applicationNo: { type: integer }, feeStatus: { type: string, enum: [due, waived] } } } } } }
+        '400': { description: Invalid, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/applications/applications/{id}:
+    get:
+      tags: [applications]
+      summary: One application (including fee status due/paid/waived)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/applications/applications/lookup:
+    post:
+      tags: [applications]
+      summary: Bulk lookup (service-to-service; used by the admit-card worker)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { ids: { type: array, maxItems: 5000, items: { type: string, format: uuid } } } } } } }
+      responses: { '200': { description: '[{id, applicationNo, name, dob, photoKey}]' } }
+  /api/applications/admin/seed:
+    post:
+      tags: [applications, operator]
+      security: [{ operator: [] }]
+      summary: Generate N demo applicants from a seed (background); seeded applicants count as paid
+      requestBody: { content: { application/json: { schema: { type: object, properties: { count: { type: integer, maximum: 2000000 }, seed: { type: integer, default: 42 } } } } } }
+      responses: { '202': { description: Started }, '409': { description: A seed is already running } }
+    get:
+      tags: [applications, operator]
+      security: [{ operator: [] }]
+      summary: Seed progress
+      responses: { '200': { description: '{state, target, inserted, startedAt, finishedAt}' } }
+
+  # ---------------- payments ----------------
+  /api/payments/payments:
+    post:
+      tags: [payments]
+      summary: Start or resume paying a charge. Safe to call any number of times; never opens a second charge while one is unresolved.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [applicationId], properties: { applicationId: { type: string, format: uuid }, purpose: { type: string, enum: [exam_fee, objection], default: exam_fee }, reference: { type: string, default: '' } } } } } }
+      responses:
+        '200': { description: Already paid or waived, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentResult' } } } }
+        '202': { description: Pending (outcome being confirmed through the gateway status query), content: { application/json: { schema: { $ref: '#/components/schemas/PaymentResult' } } } }
+        '409': { description: No charge yet for this application (retry shortly) }
+  /api/payments/payments/applications/{applicationId}:
+    get:
+      tags: [payments]
+      summary: Charges with their attempts and refunds
+      parameters: [{ name: applicationId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: No charges } }
+  /api/payments/webhooks/gateway:
+    post:
+      tags: [payments]
+      summary: Gateway callback (a hint only; the status query is the truth)
+      parameters: [{ name: x-signature, in: header, required: true, schema: { type: string }, description: hex HMAC-SHA256 of the raw body }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { orderId: { type: string, format: uuid }, txnId: { type: string }, status: { type: string } } } } } }
+      responses: { '200': { description: Applied }, '401': { description: Bad signature }, '503': { description: Status query unavailable; retry the callback } }
+  /api/payments/admin/reconcile:
+    post:
+      tags: [payments, operator]
+      security: [{ operator: [] }]
+      summary: Run a reconcile pass now (auditNow also re-checks failed attempts from the last 48 h)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { auditNow: { type: boolean } } } } } }
+      responses: { '200': { description: '{open, audited}' } }
+  /api/payments/admin/invariants:
+    get:
+      tags: [payments, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariant 1: no charge captured more than once net of duplicate-capture refunds'
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- allocation ----------------
+  /api/allocation/allocation/runs:
+    post:
+      tags: [allocation, operator]
+      summary: Queue an allocation run (executed by worker-allocation). publish=true makes it current and emits allocation.published.
+      requestBody: { content: { application/json: { schema: { type: object, properties: { publish: { type: boolean, default: true } } } } } }
+      responses: { '202': { description: '{runId, status: queued}' } }
+    get:
+      tags: [allocation]
+      summary: Recent runs (status, inputHash, resultHash, counts, duration)
+      responses: { '200': { description: OK } }
+  /api/allocation/allocation/runs/{id}:
+    get:
+      tags: [allocation]
+      summary: One run
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/allocation/allocation/runs/{id}/assignments:
+    get:
+      tags: [allocation]
+      summary: Paged seats of a run, keyset-ordered by application id (consumers read results by reference)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: after, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 5000, default: 1000 } }
+      responses: { '200': { description: '{items: [{applicationId, centreId, centreName, district, shift, seatNo, groundFloor, prefRank}], next}' } }
+  /api/allocation/allocation/candidates/{applicationId}:
+    get:
+      tags: [allocation]
+      summary: A candidate's seat in the published allocation
+      parameters: [{ name: applicationId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: No seat in the published allocation } }
+  /api/allocation/allocation/centres:
+    get: { tags: [allocation], summary: All centres, responses: { '200': { description: OK } } }
+  /api/allocation/allocation/stats:
+    get: { tags: [allocation], summary: Candidate and seat counts, responses: { '200': { description: '{candidates, seats}' } } }
+  /api/allocation/admin/seed-centres:
+    post:
+      tags: [allocation, operator]
+      security: [{ operator: [] }]
+      summary: Generate 450 centres and their seat rows (refused once runs exist)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { seed: { type: integer }, expectedCandidates: { type: integer } } } } } }
+      responses: { '200': { description: '{centres, seats}' }, '409': { description: Runs already exist } }
+  /api/allocation/admin/invariants:
+    get:
+      tags: [allocation, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariants 2 and 3 plus accessibility for a run (default: latest completed)'
+      parameters: [{ name: runId, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- admit cards ----------------
+  /api/admitcards/admin/card-runs:
+    post:
+      tags: [admitcards, operator]
+      security: [{ operator: [] }]
+      summary: Release admit cards for the published allocation (optionally a window afterApplicationId/limit)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { afterApplicationId: { type: string, format: uuid }, limit: { type: integer } } } } } }
+      responses: { '202': { description: '{cardRunId, allocationRunId}' }, '409': { description: No published allocation yet } }
+    get: { tags: [admitcards, operator], security: [{ operator: [] }], summary: Recent card runs, responses: { '200': { description: OK } } }
+  /api/admitcards/admin/card-runs/{id}:
+    get:
+      tags: [admitcards, operator]
+      security: [{ operator: [] }]
+      summary: A card run with counts per status
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /api/admitcards/admit-cards/candidates/{applicationId}:
+    get:
+      tags: [admitcards]
+      summary: Where is my admit card? (queued with how many ahead, or ready, with centre and shift)
+      parameters: [{ name: applicationId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: Not released for this candidate yet } }
+  /api/admitcards/admit-cards/candidates/{applicationId}/pdf:
+    get:
+      tags: [admitcards]
+      summary: Download the current valid admit card
+      parameters: [{ name: applicationId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: PDF, content: { application/pdf: {} } }, '409': { description: Not ready yet } }
+  /api/admitcards/verify/{cardId}:
+    get:
+      tags: [admitcards]
+      summary: Public QR check. VALID only for the current card; replaced or withdrawn cards show INVALID. Shows a masked name, no personal details.
+      parameters: [{ name: cardId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{result: VALID|INVALID, status, reason, version, applicationNo, name (masked), centre, shift, seatNo}' }, '404': { description: Unknown card } }
+  /api/admitcards/admin/faults:
+    post:
+      tags: [admitcards, operator]
+      security: [{ operator: [] }]
+      summary: 'Fault injection: the worker exits (code 137) after N more cards; 0 disarms'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { crashAfter: { type: integer } } } } } }
+      responses: { '200': { description: OK } }
+  /api/admitcards/admin/invariants:
+    get:
+      tags: [admitcards, operator]
+      security: [{ operator: [] }]
+      summary: 'Scenario 4 / invariant 8: no gaps, at most one valid card per candidate, PDFs present (default: latest run)'
+      parameters: [{ name: cardRunId, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- scanning ----------------
+  /api/scanning/uploads:
+    post:
+      tags: [scanning]
+      summary: Declare a batch. An identical batch already ingested returns duplicate_batch and nothing needs sending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hubId, batchId, batchSha256, totalBytes, manifest]
+              properties:
+                hubId: { type: string }
+                batchId: { type: string }
+                batchSha256: { type: string }
+                totalBytes: { type: integer }
+                manifest: { type: array, maxItems: 20000, items: { $ref: '#/components/schemas/ManifestEntry' } }
+      responses:
+        '201': { description: '{uploadId, receivedBytes: 0, status: receiving}' }
+        '200': { description: '{status: duplicate_batch, duplicateOf, firstHub}' }
+    get: { tags: [scanning], summary: Recent uploads, responses: { '200': { description: OK } } }
+  /api/scanning/uploads/{id}:
+    get:
+      tags: [scanning]
+      summary: Upload progress. receivedBytes is where the hub resumes.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{status, receivedBytes, totalBytes, ingestResult}' } }
+    put:
+      tags: [scanning]
+      summary: Send one chunk at an offset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, required: true, schema: { type: integer } }
+        - { name: x-chunk-sha256, in: header, required: true, schema: { type: string }, description: SHA-256 of this chunk; a torn chunk fails it }
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+      responses:
+        '200': { description: '{status: receiving|received, receivedBytes, replay}' }
+        '400': { description: Torn or corrupted chunk; resend it }
+        '409': { description: Wrong offset; the message gives the offset to resume from }
+  /api/scanning/sheets/{sheetId}:
+    get:
+      tags: [scanning]
+      summary: One received sheet (status read/needs_review/corrupt, image key)
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/scanning/admin/invariants:
+    get:
+      tags: [scanning, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariant 4: no sheet lost; each announced exactly once'
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- scoring ----------------
+  /api/scoring/keys:
+    post:
+      tags: [scoring, operator]
+      summary: Publish a key version for a shift and score every sheet of that shift (saga)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Key' } } } }
+      responses: { '201': { description: '{version, runId, sheets, chunks}' } }
+  /api/scoring/keys/{shift}/revisions:
+    post:
+      tags: [scoring, operator]
+      summary: Revise the latest key (changed answers, dropped questions); re-score, then re-normalise
+      parameters: [{ name: shift, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                changes: { type: array, items: { type: object, properties: { q: { type: integer }, accept: { type: array, items: { type: string, enum: [A, B, C, D] } } } } }
+                drop: { type: array, items: { type: integer } }
+                status: { type: string, enum: [provisional, final], default: final }
+                reason: { type: string }
+      responses: { '201': { description: '{version, runId, sheets, chunks}' }, '409': { description: No key to revise } }
+  /api/scoring/keys/{shift}:
+    get:
+      tags: [scoring]
+      summary: All key versions of a shift
+      parameters: [{ name: shift, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: OK } }
+  /api/scoring/rescore-runs/{id}:
+    get:
+      tags: [scoring]
+      summary: Saga state (step scoring/normalising/completed, chunk counts, lastError = why it is waiting)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /api/scoring/review:
+    get:
+      tags: [scoring, reviewer]
+      summary: Human review queue (sheets with unreadable marks)
+      parameters: [{ name: shift, in: query, schema: { type: integer } }]
+      responses: { '200': { description: OK } }
+  /api/scoring/review/{sheetId}:
+    post:
+      tags: [scoring, reviewer]
+      summary: Resolve a sheet with the marks a person read
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [marks, reviewer], properties: { marks: { type: string, pattern: '^[ABCD-]{150}$' }, reviewer: { type: string } } } } } }
+      responses: { '200': { description: Resolved and scored }, '409': { description: Not awaiting review } }
+  /api/scoring/candidates/{applicationNo}/marks:
+    get:
+      tags: [scoring]
+      summary: Marks history and WHY they changed (per question, plus normalisation stats); trace to sheet image, key and normalisation versions
+      parameters: [{ name: applicationNo, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: OK }, '404': { description: No marks yet } }
+  /api/scoring/sheets/{sheetId}:
+    get:
+      tags: [scoring]
+      summary: A sheet as scoring knows it, with its score per key version
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: OK }, '404': { description: Not known yet } }
+  /api/scoring/marks:
+    get:
+      tags: [scoring]
+      summary: Paged marks of one normalisation version (results read by reference)
+      parameters:
+        - { name: normVersion, in: query, required: true, schema: { type: integer } }
+        - { name: after, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 5000 } }
+      responses: { '200': { description: '{items, next}' } }
+  /api/scoring/normalisations/latest:
+    get: { tags: [scoring], summary: Latest normalisation version with its stats, responses: { '200': { description: OK } } }
+  /api/scoring/admin/normalise:
+    post: { tags: [scoring, operator], security: [{ operator: [] }], summary: Queue a normalisation now, responses: { '202': { description: Queued } } }
+  /api/scoring/admin/faults:
+    post:
+      tags: [scoring, operator]
+      security: [{ operator: [] }]
+      summary: 'Fault injection: the scoring worker exits after N more sheets (scenario 11)'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { crashAfter: { type: integer } } } } } }
+      responses: { '200': { description: OK } }
+  /api/scoring/admin/invariants:
+    get:
+      tags: [scoring, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariants 4 and 5: never scored twice, every mark traceable, coverage of the latest normalisation'
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- simulators ----------------
+  /api/sim-gateway/orders:
+    post: { tags: [simulators], summary: Gateway create order (captures after processingMs), responses: { '201': { description: OK } } }
+  /api/sim-gateway/orders/{id}:
+    get:
+      tags: [simulators]
+      summary: Gateway status query
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: '{status, txnId}' }, '404': { description: Unknown order } }
+  /api/sim-gateway/refunds:
+    post: { tags: [simulators], summary: Gateway refund (idempotent on refundId), responses: { '200': { description: OK } } }
+  /api/sim-gateway/admin/faults:
+    get: { tags: [simulators, operator], security: [{ operator: [] }], summary: Current fault switches, responses: { '200': { description: OK } } }
+    post:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: Set fault switches
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                createDelayMs: { type: integer }
+                outcome: { type: string, enum: [succeeded, failed] }
+                processingMs: { type: integer }
+                duplicateCallbacks: { type: integer }
+                holdLastCallback: { type: boolean }
+                dropCallbacks: { type: boolean }
+                statusLiesFailedMs: { type: integer }
+      responses: { '200': { description: OK } }
+  /api/sim-gateway/admin/reset:
+    post: { tags: [simulators, operator], security: [{ operator: [] }], summary: Clear fault switches, responses: { '200': { description: OK } } }
+  /api/sim-gateway/admin/release-held:
+    post: { tags: [simulators, operator], security: [{ operator: [] }], summary: Deliver held ("hour-late") callbacks, responses: { '200': { description: '{released}' } } }
+  /api/sim-gateway/admin/ledger:
+    get: { tags: [simulators, operator], security: [{ operator: [] }], summary: The gateway's view of captures and refunds, responses: { '200': { description: OK } } }
+  /api/sim-scan-hub/admin/upload:
+    post:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: Generate a seeded batch and upload it in chunks (switches to break, resume, add unreadable or corrupt sheets)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hubId: { type: string }
+                seed: { type: integer }
+                sheets: { type: integer, maximum: 20000 }
+                startApplicationNo: { type: integer }
+                shift: { type: integer }
+                chunkBytes: { type: integer }
+                breakAfterBytes: { type: integer }
+                resumeUploadId: { type: string, format: uuid }
+                unreadableRate: { type: number }
+                corruptCount: { type: integer }
+      responses: { '200': { description: '{status: completed|interrupted|duplicate_batch, uploadId, ...}' } }

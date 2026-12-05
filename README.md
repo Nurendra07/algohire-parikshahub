@@ -1,1 +1,159 @@
-# algohire-parikshahub
+# ParikshaHub
+
+An event-driven exam platform for a fictional recruitment board: 9 lakh applicants, 450 centres, 3 shifts, scanned answer sheets and revised answer keys. It takes a candidate from **application and fee → seat allocation → admit card → sheet scanning → scoring → revised key and re-normalisation**. It is built to keep its invariants when parts fail, retry, restart or receive duplicate messages.
+
+- **Live:** https://parikshahub.vaskuriindustries.com *(deployment in progress)*
+- **Walkthrough video (≤ 3 min):** *(link added at submission)*
+
+**Stack:**
+- Node.js 22, Express 5, TypeScript;
+- PostgreSQL 17 with Drizzle migrations (a schema and a login role per service);
+- Redis 7, with Streams for events and BullMQ for jobs;
+- SeaweedFS (S3-compatible) for PDFs and sheet images;
+- Docker Compose;
+- vitest.
+
+## Run it (only Docker needed)
+
+```bash
+git clone https://github.com/Nurendra07/algohire-parikshahub.git
+cd algohire-parikshahub
+docker compose up -d --build
+```
+
+That starts everything:
+- Postgres, Redis and object storage;
+- the 6 services and 4 kinds of worker;
+- the payment-gateway and scanning-hub simulators;
+- a one-shot `demo-seed` that creates demo data.
+
+**Demo data:**
+- 450 centres;
+- **9 lakh applicants**;
+- an allocation, published once allocation has received every applicant;
+- provisional answer keys.
+
+The 9-lakh seed takes about 3 min to insert, and about 16 min until allocation has every applicant; the allocation itself then takes about 90 s. To use less, start with `DEMO_APPLICANTS=20000 docker compose up -d --build`. Follow progress with `docker compose logs -f demo-seed`.
+
+**Stop:** `docker compose down`. **Wipe everything:** `docker compose down -v`.
+
+| Service | Local URL | Owns |
+|---|---|---|
+| applications | http://localhost:3101 | applicant profile, fee status |
+| payments | http://localhost:3102 | charges, attempts, refunds |
+| allocation | http://localhost:3103 | centres, seats, allocation runs |
+| admitcards | http://localhost:3104 | card versions, PDFs, QR verification |
+| scanning | http://localhost:3105 | resumable uploads, sheets |
+| scoring | http://localhost:3106 | answer keys, scores, review queue, normalisation, marks |
+| results (builder) | http://localhost:3107 | result revisions, publication minute, read model |
+| results-api (lookups) | http://localhost:3108+ | `GET /results/:rollNo?dob=` from Redis only |
+| sim: payment gateway | http://localhost:4001 | fault switches: `/admin/faults` |
+| sim: scanning hub | http://localhost:4002 | `POST /admin/upload` |
+
+In production everything sits behind Caddy at `https://<domain>/api/<service>/…`.
+
+## Tests
+
+```bash
+docker compose run --rm tests
+```
+
+This runs every unit and integration test against the running stack: 32 tests across 9 files, about 9 minutes, most of it the two live 9-lakh allocation runs. It covers:
+- the marking rules (including the brief's worked example);
+- event versioning;
+- the 9-lakh allocation property checks;
+- each scenario with its failures injected.
+
+## Scenario runner
+
+One command runs a scenario end to end against the running system, with its faults injected, and then checks **every invariant across all services**. Every random input comes from the seed, so a run can be repeated.
+
+```bash
+docker compose run --rm runner list                       # the scenarios and their faults
+docker compose run --rm runner scenario 4 --seed 42       # one scenario
+docker compose run --rm runner all --seed 42              # every implemented scenario
+docker compose run --rm runner invariants                 # just the invariant checks
+```
+
+On a stack that already ran a seed, use a new seed, or `docker compose down -v` first, for an exact repeat.
+
+| # | Scenario | Faults injected |
+|---|---|---|
+| 1 | Pay; gateway times out; duplicate + hour-late callbacks | gateway delay, duplicate/held/dropped callbacks, lying status query |
+| 2 | Allocation for 9 lakh; identical re-run | re-run on the same data |
+| 4 | Admit cards; a worker killed mid-run | worker exits (code 137) mid-chunk |
+| 7 | Upload breaks and resumes; same batch twice | connection drop + torn chunk, duplicate and concurrent uploads |
+| 10 | Revised key → re-score → re-normalise → explain | review queue blocks normalisation until resolved |
+
+The status of all 18 scenarios is in [docs/solution.md §6](docs/solution.md#6-scenarios-what-passes).
+
+### Kill a worker yourself (live demo)
+
+```bash
+docker compose up -d --scale worker-admitcards=3
+curl -X POST localhost:3104/admin/card-runs -H 'content-type: application/json' -d '{"limit":20000}'
+docker compose kill worker-admitcards        # mid-run
+docker compose up -d --scale worker-admitcards=3
+curl "localhost:3104/admin/invariants"       # no gaps, no duplicates
+```
+
+## Scale a worker
+
+```bash
+docker compose up -d --scale worker-admitcards=3   # or worker-allocation, worker-ingest, worker-scoring
+```
+
+Each worker kind is its own container type. You can scale, stop, kill or restart any single component while the rest carry on.
+
+## Load test (result lookups)
+
+```bash
+docker compose run --rm runner scenario 12        # publishes a result revision (if none is live)
+RESULTS_API_REPLICAS=4 docker compose up -d        # optional: more lookup replicas
+docker compose --profile tools up -d lb            # local balancer over every results-api replica
+docker compose run --rm --no-deps loadtest         # stages 10/50/100/200 connections, 15 s each
+```
+
+It uses real roll number + date of birth pairs, 10% of them deliberately wrong, and saves the numbers to `load/results/`. **Measured:**
+- about **4,060 lookups/s** per replica;
+- about **10,400/s with 4 replicas**, p99 0.3 s, 0 errors;
+- the result-day average is about 555/s.
+
+Details and where it starts to struggle: [docs/operations.md §5](docs/operations.md#5-result-day).
+
+## Demo logins
+
+**Not built yet.** There is no web UI or per-role login; every flow is driven through the documented APIs above. In production the operator endpoints (`/admin/*`) are protected by HTTP basic auth at Caddy. The demo operator credentials will be added here and to the submission form.
+
+## Trace a request
+
+Send `x-trace-id: <anything>` with a request. The same id appears on every log line and event that request causes, in every service and worker:
+
+```bash
+docker compose logs | grep <trace-id>
+```
+
+## Documents
+
+| Document | What's in it |
+|---|---|
+| [docs/solution.md](docs/solution.md) | Derived requirements, conflicts and decisions, architecture diagram, boundaries, decision records, scenario status, known limitations, use of AI |
+| [docs/business-logic.md](docs/business-logic.md) | Every business rule in plain language, plus assumptions |
+| [docs/events.md](docs/events.md) | Every event and queue: shapes, versions, producers, consumers, retry rules; how a department verifies a notification |
+| [docs/openapi.yaml](docs/openapi.yaml) | Every HTTP endpoint (public, operator, simulators) |
+| [docs/operations.md](docs/operations.md) | Deployment, measured numbers, admit-card release and result-day plans, monitoring, cost |
+| [docs/STATUS.md](docs/STATUS.md) | Build log: what each file does and how to demo it |
+
+## Repository layout
+
+```
+packages/shared/   envelope, event catalogue + versioning, outbox/relay, inbox consumer, queues, clock, tracing, storage
+services/<name>/   one service each: schema + migrations (drizzle/), HTTP API, event handlers
+workers/<name>/    BullMQ workers (allocation, admitcards, ingest, scoring)
+simulators/        payment gateway, scanning hub (fault switches)
+scenario-runner/   the scenario runner CLI
+scripts/           bootstrap (DB roles, buckets), demo-seed
+tests/             integration tests per scenario
+deploy/            Caddyfile;  compose.prod.yml is the production override
+docs/              documents above
+```
