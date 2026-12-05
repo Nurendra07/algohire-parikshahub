@@ -1,0 +1,28 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# deps / build
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# local data
+.data/
+minio-data/
+pgdata/
+
+# graphify: local dev tooling, regenerated with `graphify update .`
+graphify-out/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { defineEvent, toLatest, UnknownEventError } from './events.ts';
+
+// A made-up event with two versions: v2 split `name` into first/last.
+const V1 = defineEvent('test.person', 1, z.object({ name: z.string() }));
+const V2 = defineEvent('test.person', 2, z.object({ first: z.string(), last: z.string() }), (p: { name: string }) => {
+  const [first = '', ...rest] = p.name.split(' ');
+  return { first, last: rest.join(' ') };
+});
+
+describe('event versioning', () => {
+  it('upcasts an old v1 message to the latest shape', () => {
+    const env = V1.make({ producer: 't', aggregateId: 'a', payload: { name: 'Asha Rao' } });
+    const latest = toLatest(env);
+    expect(latest.version).toBe(2);
+    expect(latest.payload).toEqual({ first: 'Asha', last: 'Rao' });
+  });
+
+  it('accepts a newer v3 message with extra fields (additive change)', () => {
+    const env = { ...V2.make({ producer: 't', aggregateId: 'a', payload: { first: 'A', last: 'B' } }), version: 3 };
+    (env.payload as Record<string, unknown>).middle = 'X';
+    expect(toLatest(env).payload).toEqual({ first: 'A', last: 'B' });
+  });
+
+  it('rejects unknown event types', () => {
+    const env = { ...V1.make({ producer: 't', aggregateId: 'a', payload: { name: 'x' } }), type: 'nope' };
+    expect(() => toLatest(env)).toThrow(UnknownEventError);
+  });
+
+  it('validates payloads when making events', () => {
+    expect(() => V2.make({ producer: 't', aggregateId: 'a', payload: { first: 1 } as never })).toThrow();
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "name": "@ph/hello",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Scaffold-only service: proves outbox -> Redis Streams -> consumer end to end. Removed once real services exist.",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@ph/shared": "*",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
+  }
+}

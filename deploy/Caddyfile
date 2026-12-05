@@ -1,0 +1,63 @@
+# Public entry point. Caddy gets and renews the HTTPS certificate for
+# $DOMAIN automatically (Let's Encrypt). Only Caddy is reachable from the
+# internet; every service, store and simulator stays on the internal network.
+{$DOMAIN} {
+	encode gzip
+
+	# Admin and fault-injection endpoints need the operator login.
+	@admin path_regexp admin ^/api/([^/]+/admin(/.*)?|results-admin/.*)$
+	basic_auth @admin {
+		{$ADMIN_USER} {$ADMIN_PASSWORD_HASH}
+	}
+
+	handle_path /api/applications/* {
+		reverse_proxy applications:3000
+	}
+	handle_path /api/payments/* {
+		reverse_proxy payments:3000
+	}
+	handle_path /api/allocation/* {
+		reverse_proxy allocation:3000
+	}
+	handle_path /api/admitcards/* {
+		reverse_proxy admitcards:3000
+	}
+	handle_path /api/scanning/* {
+		request_body {
+			max_size 10MB
+		}
+		reverse_proxy scanning:3000
+	}
+	handle_path /api/scoring/* {
+		reverse_proxy scoring:3000
+	}
+	# Result lookups: load-balanced across every results-api replica.
+	handle_path /api/results/* {
+		reverse_proxy {
+			# Every scaled replica of results-api (DNS A records), refreshed every 5 s.
+			dynamic a results-api 3000 {
+				refresh 5s
+			}
+			lb_policy round_robin
+		}
+	}
+	handle_path /api/results-admin/* {
+		reverse_proxy results:3000
+	}
+	handle_path /api/notifications/* {
+		reverse_proxy notifications:3000
+	}
+	handle_path /api/sim-messaging/* {
+		reverse_proxy sim-messaging:4000
+	}
+	handle_path /api/sim-scan-hub/* {
+		reverse_proxy sim-scan-hub:4000
+	}
+	handle_path /api/sim-gateway/* {
+		reverse_proxy sim-gateway:4000
+	}
+
+	handle {
+		respond "ParikshaHub is running. API under /api/<service>/." 200
+	}
+}

@@ -1,0 +1,9 @@
+# Local load-test balancer: spreads requests over every results-api replica.
+:8080 {
+	reverse_proxy {
+		dynamic a results-api 3000 {
+			refresh 2s
+		}
+		lb_policy round_robin
+	}
+}

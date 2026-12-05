@@ -1,0 +1,4 @@
+# Keep LF everywhere (Docker, shell scripts, and consistent diffs on Windows).
+* text=auto eol=lf
+*.pdf binary
+*.png binary

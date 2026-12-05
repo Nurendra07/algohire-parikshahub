@@ -1,0 +1,371 @@
+# ParikshaHub: the whole platform with one command:  docker compose up --build
+#
+# Passwords below are LOCAL-ONLY defaults so a fresh clone runs with nothing
+# configured. Production overrides every one of them from .env.prod on the
+# server (never committed). Data stores bind to 127.0.0.1 only.
+name: parikshahub
+
+x-node: &node
+  build: .
+  image: parikshahub/node:dev
+  restart: unless-stopped
+  init: true
+
+x-node-env: &node-env
+  REDIS_URL: redis://redis:6379
+  S3_ENDPOINT: http://storage:8333
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-local}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+x-after-bootstrap: &after-bootstrap
+  bootstrap: { condition: service_completed_successfully }
+  redis: { condition: service_healthy }
+
+services:
+  # ---------- data stores ----------
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: parikshahub
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:-admin_local_pw}
+      POSTGRES_DB: parikshahub
+    command: ["postgres", "-c", "max_connections=300"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parikshahub -d parikshahub"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF: streams and queues survive a Redis restart (fsync every second).
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes: [redisdata:/data]
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3-compatible object storage (SeaweedFS; MinIO no longer publishes images).
+  storage:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0", "-master.volumeSizeLimitMB=1024"]
+    volumes: [s3data:/data]
+    ports: ["127.0.0.1:8333:8333"]
+
+  # ---------- one-shot setup ----------
+  bootstrap:
+    <<: *node
+    restart: "no"
+    command: ["node", "--import", "tsx", "scripts/bootstrap.ts"]
+    environment:
+      <<: *node-env
+      PG_ADMIN_URL: postgres://parikshahub:${PG_ADMIN_PASSWORD:-admin_local_pw}@postgres:5432/parikshahub
+    depends_on:
+      postgres: { condition: service_healthy }
+      storage: { condition: service_started }
+
+  # ---------- services ----------
+  hello:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/hello/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_hello:${DB_PW_HELLO:-hello_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3100:3000"]
+    depends_on: *after-bootstrap
+
+  applications:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/applications/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_applications:${DB_PW_APPLICATIONS:-applications_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3101:3000"]
+    depends_on: *after-bootstrap
+
+  payments:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/payments/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_payments:${DB_PW_PAYMENTS:-payments_local_pw}@postgres:5432/parikshahub
+      GATEWAY_URL: http://sim-gateway:4000
+      GATEWAY_CALLBACK_URL: http://payments:3000/webhooks/gateway
+      GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-gateway_local_secret}
+    ports: ["127.0.0.1:3102:3000"]
+    depends_on: *after-bootstrap
+
+  allocation:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/allocation/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_allocation:${DB_PW_ALLOCATION:-allocation_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3103:3000"]
+    depends_on: *after-bootstrap
+
+  admitcards:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/admitcards/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_admitcards:${DB_PW_ADMITCARDS:-admitcards_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3104:3000"]
+    depends_on: *after-bootstrap
+
+  scanning:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/scanning/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_scanning:${DB_PW_SCANNING:-scanning_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3105:3000"]
+    depends_on: *after-bootstrap
+
+  scoring:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/scoring/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_scoring:${DB_PW_SCORING:-scoring_local_pw}@postgres:5432/parikshahub
+    ports: ["127.0.0.1:3106:3000"]
+    depends_on: *after-bootstrap
+
+  # Results BUILDER (ranks a normalisation into a numbered revision, writes the read model).
+  results:
+    <<: *node
+    command: ["node", "--max-old-space-size=2048", "--import", "tsx", "services/results/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_results:${DB_PW_RESULTS:-results_local_pw}@postgres:5432/parikshahub
+      SCORING_URL: http://scoring:3000
+      APPLICATIONS_URL: http://applications:3000
+    ports: ["127.0.0.1:3107:3000"]
+    depends_on: *after-bootstrap
+
+  # Result LOOKUPS: reads only Redis. No database or scoring address on purpose.
+  # Scale for result day: RESULTS_API_REPLICAS=4 docker compose up -d
+  # (a `scale:` value persists; `--scale` on the command line is reset by later `docker compose run`s)
+  results-api:
+    <<: *node
+    scale: ${RESULTS_API_REPLICAS:-1}
+    command: ["node", "--import", "tsx", "services/results/src/api.ts"]
+    environment:
+      REDIS_URL: redis://redis:6379
+      PORT: "3000"
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+    ports: ["127.0.0.1:3108-3115:3000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  notifications:
+    <<: *node
+    command: ["node", "--import", "tsx", "services/notifications/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "3000"
+      DATABASE_URL: postgres://svc_notifications:${DB_PW_NOTIFICATIONS:-notifications_local_pw}@postgres:5432/parikshahub
+      NOTICE_RECEIPT_TIMEOUT_MS: ${NOTICE_RECEIPT_TIMEOUT_MS:-20000}
+      RESULTS_URL: http://results:3000
+      APPLICATIONS_URL: http://applications:3000
+    ports: ["127.0.0.1:3120:3000"]
+    depends_on: *after-bootstrap
+
+  # ---------- workers (scale with: docker compose up -d --scale worker-allocation=2) ----------
+  worker-allocation:
+    <<: *node
+    command: ["node", "--max-old-space-size=3072", "--import", "tsx", "workers/allocation/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_allocation:${DB_PW_ALLOCATION:-allocation_local_pw}@postgres:5432/parikshahub
+    depends_on:
+      <<: *after-bootstrap
+      allocation: { condition: service_started }
+
+  worker-admitcards:
+    <<: *node
+    command: ["node", "--import", "tsx", "workers/admitcards/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_admitcards:${DB_PW_ADMITCARDS:-admitcards_local_pw}@postgres:5432/parikshahub
+      ALLOCATION_URL: http://allocation:3000
+      APPLICATIONS_URL: http://applications:3000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3104}
+      CONCURRENCY: "2"
+    depends_on:
+      <<: *after-bootstrap
+      admitcards: { condition: service_started }
+
+  worker-ingest:
+    <<: *node
+    command: ["node", "--import", "tsx", "workers/ingest/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_scanning:${DB_PW_SCANNING:-scanning_local_pw}@postgres:5432/parikshahub
+    depends_on:
+      <<: *after-bootstrap
+      scanning: { condition: service_started }
+
+  worker-scoring:
+    <<: *node
+    command: ["node", "--max-old-space-size=2048", "--import", "tsx", "workers/scoring/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_scoring:${DB_PW_SCORING:-scoring_local_pw}@postgres:5432/parikshahub
+    depends_on:
+      <<: *after-bootstrap
+      scoring: { condition: service_started }
+
+  worker-notify:
+    <<: *node
+    command: ["node", "--import", "tsx", "workers/notify/src/index.ts"]
+    environment:
+      <<: *node-env
+      DATABASE_URL: postgres://svc_notifications:${DB_PW_NOTIFICATIONS:-notifications_local_pw}@postgres:5432/parikshahub
+      VENDOR_URL: http://sim-messaging:4000
+      CALLBACK_BASE: http://notifications:3000
+      SMS_PER_SECOND: "100"
+    depends_on:
+      <<: *after-bootstrap
+      notifications: { condition: service_started }
+
+  # ---------- simulators ----------
+  sim-messaging:
+    <<: *node
+    command: ["node", "--import", "tsx", "simulators/messaging/src/index.ts"]
+    environment:
+      PORT: "4000"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports: ["127.0.0.1:4003:4000"]
+
+  sim-scan-hub:
+    <<: *node
+    command: ["node", "--import", "tsx", "simulators/scan-hub/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "4000"
+      SCANNING_URL: http://scanning:3000
+    ports: ["127.0.0.1:4002:4000"]
+    depends_on:
+      scanning: { condition: service_started }
+
+  sim-gateway:
+    <<: *node
+    command: ["node", "--import", "tsx", "simulators/payment-gateway/src/index.ts"]
+    environment:
+      <<: *node-env
+      PORT: "4000"
+      GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-gateway_local_secret}
+    ports: ["127.0.0.1:4001:4000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # ---------- demo data (one-shot, idempotent) ----------
+  demo-seed:
+    <<: *node
+    restart: "no"
+    command: ["node", "--import", "tsx", "scripts/demo-seed.ts"]
+    environment:
+      <<: *node-env
+      APPLICATIONS_URL: http://applications:3000
+      ALLOCATION_URL: http://allocation:3000
+      SCORING_URL: http://scoring:3000
+      DEMO_APPLICANTS: ${DEMO_APPLICANTS:-900000}
+      DEMO_SEED: ${DEMO_SEED:-42}
+    depends_on:
+      applications: { condition: service_started }
+      allocation: { condition: service_started }
+      scoring: { condition: service_started }
+      worker-allocation: { condition: service_started }
+
+  # ---------- tools (run on demand) ----------
+  # Local balancer over every results-api replica (for the load test).
+  lb:
+    image: caddy:2-alpine
+    profiles: ["tools"]
+    volumes: ["./deploy/Caddyfile.loadtest:/etc/caddy/Caddyfile:ro"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [results-api]
+
+  loadtest:
+    <<: *node
+    restart: "no"
+    profiles: ["tools"]
+    command: ["node", "--import", "tsx", "load/results-lookup.ts"]
+    environment:
+      TARGET: http://lb:8080
+      RESULTS_URL: http://results:3000
+      APPLICATIONS_URL: http://applications:3000
+      STAGES: ${STAGES:-10,50,100,200}
+      SECONDS: ${SECONDS:-15}
+    volumes: ["./load/results:/app/load/results"]
+    depends_on: [lb]
+
+  tests:
+    <<: *node
+    restart: "no"
+    profiles: ["tools"]
+    command: ["node", "--max-old-space-size=4096", "node_modules/vitest/vitest.mjs", "run"]
+    environment:
+      <<: *node-env
+      PG_ADMIN_URL: postgres://parikshahub:${PG_ADMIN_PASSWORD:-admin_local_pw}@postgres:5432/parikshahub
+      HELLO_URL: http://hello:3000
+      APPLICATIONS_URL: http://applications:3000
+      PAYMENTS_URL: http://payments:3000
+      ALLOCATION_URL: http://allocation:3000
+      ADMITCARDS_URL: http://admitcards:3000
+      SCANNING_URL: http://scanning:3000
+      SCORING_URL: http://scoring:3000
+      RESULTS_URL: http://results:3000
+      RESULTS_API_URL: http://results-api:3000
+      NOTIFICATIONS_URL: http://notifications:3000
+      SIM_MESSAGING_URL: http://sim-messaging:4000
+      SIM_HUB_URL: http://sim-scan-hub:4000
+      SIM_GATEWAY_URL: http://sim-gateway:4000
+    depends_on: *after-bootstrap
+
+  runner:
+    <<: *node
+    restart: "no"
+    profiles: ["tools"]
+    entrypoint: ["node", "--import", "tsx", "scenario-runner/src/cli.ts"]
+    command: ["list"]
+    environment:
+      <<: *node-env
+      PG_ADMIN_URL: postgres://parikshahub:${PG_ADMIN_PASSWORD:-admin_local_pw}@postgres:5432/parikshahub
+      HELLO_URL: http://hello:3000
+      APPLICATIONS_URL: http://applications:3000
+      PAYMENTS_URL: http://payments:3000
+      ALLOCATION_URL: http://allocation:3000
+      ADMITCARDS_URL: http://admitcards:3000
+      SCANNING_URL: http://scanning:3000
+      SCORING_URL: http://scoring:3000
+      RESULTS_URL: http://results:3000
+      RESULTS_API_URL: http://results-api:3000
+      NOTIFICATIONS_URL: http://notifications:3000
+      SIM_MESSAGING_URL: http://sim-messaging:4000
+      SIM_HUB_URL: http://sim-scan-hub:4000
+      SIM_GATEWAY_URL: http://sim-gateway:4000
+    depends_on: *after-bootstrap
+
+volumes:
+  pgdata:
+  redisdata:
+  s3data:
