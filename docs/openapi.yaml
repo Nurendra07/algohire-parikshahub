@@ -458,3 +458,45 @@ paths:
                 unreadableRate: { type: number }
                 corruptCount: { type: integer }
       responses: { '200': { description: '{status: completed|interrupted|duplicate_batch, uploadId, ...}' } }
+
+  # ---------------- gateway (web UI API; session cookie ph_session) ----------------
+  /api/gw/auth/candidate:
+    post: { tags: [gateway], summary: 'Candidate login: rollNo + dob (same 401 for any mismatch)', responses: { '200': { description: '{role, name}; sets the ph_session cookie' }, '401': { description: No match } } }
+  /api/gw/auth/staff:
+    post: { tags: [gateway], summary: 'Staff login: controller | reviewer | hub | department', responses: { '200': { description: OK }, '401': { description: Wrong username or password } } }
+  /api/gw/auth/me:
+    get: { tags: [gateway], summary: Current session, responses: { '200': { description: '{role, name}' }, '401': { description: Not logged in } } }
+  /api/gw/auth/logout:
+    post: { tags: [gateway], summary: Clear the session, responses: { '200': { description: OK } } }
+  /api/gw/me:
+    get: { tags: [gateway, candidate], summary: "The candidate's own application, payments, seat, admit card, marks and result", responses: { '200': { description: OK }, '401': { description: Not logged in }, '403': { description: Not a candidate } } }
+  /api/gw/me/admit-card.pdf:
+    get: { tags: [gateway, candidate], summary: Own admit card PDF, responses: { '200': { description: PDF } } }
+  /api/gw/me/pay:
+    post: { tags: [gateway, candidate], summary: Pay the exam fee, responses: { '200': { description: OK } } }
+  /api/gw/me/objections:
+    post: { tags: [gateway, candidate], summary: File an objection and pay its fee, responses: { '200': { description: OK } } }
+  /api/gw/verify/{cardId}:
+    get: { tags: [gateway], summary: 'Public QR check (no login)', parameters: [{ name: cardId, in: path, required: true, schema: { type: string, format: uuid } }], responses: { '200': { description: OK } } }
+  /api/gw/ctl/overview:
+    get: { tags: [gateway, controller], summary: Clock, runs, keys, publications and live invariants of every service, responses: { '200': { description: OK } } }
+  /api/gw/ctl/publications:
+    post: { tags: [gateway, controller], summary: 'Publish results N minutes from platform-now', responses: { '200': { description: OK } } }
+  /api/gw/ctl/clock:
+    post: { tags: [gateway, controller], summary: Move the platform clock (or null for real time), responses: { '200': { description: OK } } }
+  /api/gw/ctl/card-runs:
+    post: { tags: [gateway, controller], summary: Release admit cards, responses: { '200': { description: OK } } }
+  /api/gw/ctl/faults/admitcards:
+    post: { tags: [gateway, controller], summary: Arm an admit-card worker crash after N cards, responses: { '200': { description: OK } } }
+  /api/gw/ctl/centres/{id}/cancel:
+    post: { tags: [gateway, controller], summary: Cancel a centre (amendment run), parameters: [{ name: id, in: path, required: true, schema: { type: integer } }], responses: { '200': { description: OK } } }
+  /api/gw/ctl/keys/{shift}/finalise:
+    post: { tags: [gateway, controller], summary: Mark the shift's key final (re-score + normalise), parameters: [{ name: shift, in: path, required: true, schema: { type: integer } }], responses: { '200': { description: OK } } }
+  /api/gw/rev/queue:
+    get: { tags: [gateway, reviewer], summary: Sheets awaiting human review, responses: { '200': { description: OK } } }
+  /api/gw/rev/objections/decide:
+    post: { tags: [gateway, reviewer], summary: Uphold or reject all filed objections on a question, responses: { '200': { description: OK } } }
+  /api/gw/hub/upload:
+    post: { tags: [gateway, hub], summary: Upload a simulated batch (optionally drop the connection; resume), responses: { '200': { description: OK } } }
+  /api/gw/dept/merit:
+    get: { tags: [gateway, department], summary: Live merit list (no personal details), responses: { '200': { description: OK } } }

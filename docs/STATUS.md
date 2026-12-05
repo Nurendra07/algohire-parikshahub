@@ -1,6 +1,6 @@
 # STATUS: sticky note
 
-_Last updated: Sun 6 Dec 2026, about 02:00 IST_
+_Last updated: Sun 6 Dec 2026, about 03:00 IST_
 
 ## Where we are
 - ✅ Step 1: scaffold (messaging backbone)
@@ -28,7 +28,8 @@ _Last updated: Sun 6 Dec 2026, about 02:00 IST_
   - stuck runs with no sweeper (added for allocation and results);
   - `docker compose run` silently resetting scaled replicas during the load test.
 - ✅ Business rules written in [`docs/business-logic.md`](business-logic.md)
-- ⚠️ **Nothing committed yet.** Waiting for your OK.
+- ✅ **Committed and pushed** (9 commits; repo is public).
+- ✅ **Web UI + gateway:** a login per role (candidate, controller, reviewer, hub, department), tested in the browser. Role checks enforced (403 across roles).
 
 ## Doing now
 - Next: deploy to the VPS once SSH works and DNS shows the VPS IP. Then: a fresh-clone check (`docker compose down -v` → `up`), the video script, and Strong items (scenario 11 test, property test, results read model).

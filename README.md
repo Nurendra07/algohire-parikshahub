@@ -47,6 +47,9 @@ The 9-lakh seed takes about 3 min to insert, and about 16 min until allocation h
 | scoring | http://localhost:3106 | answer keys, scores, review queue, normalisation, marks |
 | results (builder) | http://localhost:3107 | result revisions, publication minute, read model |
 | results-api (lookups) | http://localhost:3108+ | `GET /results/:rollNo?dob=` from Redis only |
+| notifications | http://localhost:3120 | campaigns, delivery ledger, receipts, fallback |
+| **gateway + web UI** | **http://localhost:8000** | role logins; serves the React app |
+| sim: SMS/WhatsApp vendor | http://localhost:4003 | 100/s limit, 2% silent drops, late receipts |
 | sim: payment gateway | http://localhost:4001 | fault switches: `/admin/faults` |
 | sim: scanning hub | http://localhost:4002 | `POST /admin/upload` |
 
@@ -121,9 +124,27 @@ It uses real roll number + date of birth pairs, 10% of them deliberately wrong, 
 
 Details and where it starts to struggle: [docs/operations.md §5](docs/operations.md#5-result-day).
 
-## Demo logins
+## Web UI and demo logins
 
-**Not built yet.** There is no web UI or per-role login; every flow is driven through the documented APIs above. In production the operator endpoints (`/admin/*`) are protected by HTTP basic auth at Caddy. The demo operator credentials will be added here and to the submission form.
+Open **http://localhost:8000** locally, or the live URL. The UI is deliberately plain (the brief judges the core); every screen is driven by the same APIs the tests use.
+
+| Role | Login | What to try |
+|---|---|---|
+| **Candidate** | Roll number + date of birth. Print real ones with `docker compose run --rm runner candidates` | Application and fee, exam centre, admit card (status → PDF, QR check), result (rank, revision), marks history with **why they changed** (per question), file an objection (₹100, paid through the gateway) |
+| **Controller** | `controller` / `controller-demo` | Live invariant dashboard (all services); finalise keys; **publish results N minutes ahead**, then **jump the platform clock** to the minute; release admit cards; **arm a worker crash**; re-run allocation (same hash); **cancel a centre** |
+| **Reviewer** (examiner) | `reviewer` / `reviewer-demo` | Resolve unreadable sheets (a shift's normalisation waits for this queue); uphold or reject objections (upheld fees are refunded once) |
+| **Hub** (scanning hub) | `hub` / `hub-demo` | Upload a batch with **"drop connection after N bytes"**, then **Resume**; watch ingest results (new / duplicates / review / corrupt) |
+| **Department** | `department` / `department-demo` | The live merit list (rank, roll number, marks; no personal details) |
+
+These staff passwords are **demo data only**. Production sets its own through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod`. Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
+
+### A 5-minute click-through
+1. **Hub:** upload 500 sheets with "drop connection after bytes" = `20000` → *interrupted* → **Resume** → *ingested* (each sheet once; some go to review).
+2. **Reviewer:** resolve the new unreadable sheets.
+3. **Controller:** watch the invariants stay PASS. **Arm crash** (300) → **Release** 3,000 cards → the worker dies and restarts, and the run still completes.
+4. **Controller:** *Publish results* in 10 minutes → **Jump to** that time → the new revision is live.
+5. **Candidate** (`runner candidates`): see the result, the reasons marks changed, and the admit card PDF and QR check.
+6. **Department:** the same revision's merit list.
 
 ## Trace a request
 

@@ -264,14 +264,14 @@ A single build; compose picks the role with `command`. It is simple to scale and
   - a correction is a new numbered revision with a reason, visible to the candidate and the affected departments.
 - **Notifications** (scenarios 9 and 13): a BullMQ queue with a 100/s rate limiter for the SMS vendor; a ledger UNIQUE(candidate, channel, message) so nothing is sent twice per channel; a WhatsApp fallback for anyone with no delivery receipt within the timeout.
 - **Departments:** signed (HMAC), sequenced, retried for up to 7 days (see events.md).
-- **Web UI and gateway:** React + Vite, one login per role (candidate, controller, hub, reviewer, department). Not built; every flow is currently driven through the documented APIs.
+- **Web UI and gateway: built.** React + Vite served by `services/gateway`, with one login per role (candidate: roll number + date of birth; controller, reviewer, hub, department: demo accounts). Sessions are HMAC-signed HttpOnly cookies. The role is checked on every route, and a candidate's identity comes from the session, never from the request (invariant 10).
 
 ---
 
 ## 8. Known bugs and limitations
 
 **Not built yet**
-- No web UI and no authentication on public endpoints. In production, Caddy protects `/admin/*` with basic auth only.
+- The service APIs behind Caddy are protected by operator basic auth on `/admin/*` only. People use the web UI through the gateway's role-checked API. Candidate-facing service routes (e.g. `/api/admitcards/admit-cards/candidates/:id`) are also exposed behind Caddy without a session check; a production setup would route the public only through the gateway.
 - A small load test of result lookups (results aren't built).
 
 **How the demo and simulators behave**
