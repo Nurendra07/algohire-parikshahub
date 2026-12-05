@@ -1,0 +1,20 @@
+{
+  "name": "@ph/allocation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./schema": "./src/schema.ts",
+    "./run": "./src/run.ts",
+    "./algorithm": "./src/algorithm.ts"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@ph/shared": "*",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
+  }
+}
