@@ -88,6 +88,8 @@ On a stack that already ran a seed, use a new seed, or `docker compose down -v` 
 | 7 | Upload breaks and resumes; same batch twice | connection drop + torn chunk, duplicate and concurrent uploads |
 | 10 | Revised key → re-score → re-normalise → explain | review queue blocks normalisation until resolved |
 
+All scenarios in the runner: 1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, plus `runner property` (random action sequences) and `91` (tracing). `runner list` shows each one's faults.
+
 The status of all 18 scenarios is in [docs/solution.md §6](docs/solution.md#6-scenarios-what-passes).
 
 ### Kill a worker yourself (live demo)
@@ -138,6 +140,18 @@ Open **http://localhost:8000** locally, or the live URL. The UI is deliberately 
 
 These staff passwords are **demo data only**. Production sets its own through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod`. Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
 
+### How each screen is organised
+Every screen opens with one paragraph on **who this person is**, and every panel has a **"What you see / Why it matters"** line.
+
+The **controller** screen follows the exam in order:
+- **A · Right now:** the brief's invariants in plain words (HOLDS / BROKEN, checked live through each service's API), and the alerts that need a person.
+- **B · The exam, step by step:**
+  1. **Seat allocation:** the published run, its hash, a re-run to prove determinism, and cancelling a centre.
+  2. **Admit cards:** releases (planning → generating → completed), and a resilience demo that kills a worker mid-run.
+  3. **Answer keys:** each shift's key version, provisional → final.
+  4. **Results:** numbered revisions (scheduled → live → superseded), each with its reason and how many results changed.
+- **C · Tools:** the platform clock (jump to a publication minute) and tracing (one id across services, events and jobs).
+
 ### A 5-minute click-through
 1. **Hub:** upload 500 sheets with "drop connection after bytes" = `20000` → *interrupted* → **Resume** → *ingested* (each sheet once; some go to review).
 2. **Reviewer:** resolve the new unreadable sheets.
@@ -148,10 +162,11 @@ These staff passwords are **demo data only**. Production sets its own through `D
 
 ## Trace a request
 
-Send `x-trace-id: <anything>` with a request. The same id appears on every log line and event that request causes, in every service and worker:
+Send `x-trace-id: <anything>` with a request. The same id follows it through every service, event and job, including the asynchronous payment confirmation:
 
 ```bash
-docker compose logs | grep <trace-id>
+docker compose run --rm runner trace <trace-id>      # the timeline (also in the controller UI: "Trace")
+docker compose logs | grep <trace-id>                # every log line
 ```
 
 ## Documents
@@ -164,6 +179,7 @@ docker compose logs | grep <trace-id>
 | [docs/openapi.yaml](docs/openapi.yaml) | Every HTTP endpoint (public, operator, simulators) |
 | [docs/operations.md](docs/operations.md) | Deployment, measured numbers, admit-card release and result-day plans, monitoring, cost |
 | [docs/STATUS.md](docs/STATUS.md) | Build log: what each file does and how to demo it |
+| [docs/ui-demo-guide.md](docs/ui-demo-guide.md) | Testing each requirement in the UI, and the 3-minute video script |
 
 ## Repository layout
 

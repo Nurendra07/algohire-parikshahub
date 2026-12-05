@@ -1,6 +1,6 @@
 # STATUS: sticky note
 
-_Last updated: Sun 6 Dec 2026, about 03:00 IST_
+_Last updated: Sun 6 Dec 2026, about 05:00 IST_
 
 ## Where we are
 - ✅ Step 1: scaffold (messaging backbone)
@@ -29,6 +29,14 @@ _Last updated: Sun 6 Dec 2026, about 03:00 IST_
   - `docker compose run` silently resetting scaled replicas during the load test.
 - ✅ Business rules written in [`docs/business-logic.md`](business-logic.md)
 - ✅ **Committed and pushed** (9 commits; repo is public).
+- ✅ **Outstanding level:**
+  - **16** (corrupt-sheet + dead-letter alerts);
+  - **15** (late, out-of-order attendance; absent and wrong-shift sheets flagged);
+  - **17** (v1 and v2 producers and consumers side by side);
+  - **18** (merit list rebuilt from history, hash-identical);
+  - **14** (corrected revision; signed department notices; one down for a day);
+  - **tracing** (one id across HTTP, events and jobs; trace re-joins after the async payment callback).
+- **Full suite after the Outstanding work:** 43/50 passed on the first run. The 7 failures were 3 test bugs and 2 real bugs (the live revision was picked by publication time; the results-api cache froze after the platform clock moved back). Both are fixed, and every failed test re-passed (scenarios 1, 11, 12, 14 and 18 rerun). The full suite has **not** been rerun end to end since.
 - ✅ **Web UI + gateway:** a login per role (candidate, controller, reviewer, hub, department), tested in the browser. Role checks enforced (403 across roles).
 
 ## Doing now

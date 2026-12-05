@@ -43,6 +43,11 @@ If the process dies between the `XADD` and the commit, the event is published ag
 - **Older and newer versions:** an older payload is upcast step by step to the latest shape. A newer payload is validated against the latest known schema: additive changes pass (unknown keys are ignored), breaking changes go to the DLQ. See `packages/shared/src/events.ts`; its tests are in `events.test.ts`.
 - **Order:** not guaranteed across replicas. Handlers are written to be order-tolerant: conditional updates such as `fee_status = 'due' → 'paid'`, and `ON CONFLICT DO NOTHING` on natural keys.
 
+## Event versions in practice (scenario 17)
+- **Additive change** (new optional field): safe in any order. Old readers ignore the field (zod drops unknown keys).
+- **Breaking change**: publish a new version with an `upcast` from the old one. **Consumers first** (they learn v2 and keep reading v1 through the upcaster), **producers second**. During rollout both versions flow.
+- A consumer can be held on an older shape with `EVENT_PIN=type@version`. That's how the live test runs a not-yet-upgraded consumer.
+
 ## Event catalogue
 
 | Event (v) | Producer | Consumers | Payload | Notes |
@@ -57,7 +62,7 @@ If the process dies between the `XADD` and the commit, the event is published ag
 | `allocation.seat_changed` (1) | allocation (worker, amendment run) | admitcards (urgent reissue), notifications (one SMS per move) | `runId, amendsRunId, applicationId, applicationNo, centreId, centreName, district, shift, seatNo, fromCentreId, reason` | One per moved candidate when a centre cancels. |
 | `admitcards.run_completed` (1) | admitcards (worker) | *(none yet)* | `cardRunId, allocationRunId, total, durationMs` | Emitted once, when no card of the run is still queued. |
 | `admitcards.invalidated` (1) | admitcards (worker; reissue on photo change or seat move) | *(none)* | `cardId, applicationId, version, reason` | Invariant 8: the replaced card is invalid everywhere, including its QR check. |
-| `scanning.sheet_received` (1) | scanning (ingest worker) | scoring | `sheetId, applicationNo, shift, status (read \| needs_review \| corrupt), marks, unreadable[], imageKey, sha256, uploadId` | Emitted **only the first time** a barcode is stored. Re-uploads never re-announce it. |
+| `scanning.sheet_received` (**2**, and 1) | scanning (ingest worker: v2; `worker-ingest-legacy`: v1) | scoring (upgraded; upcasts v1 → hubId 'unknown'), notifications (**pinned to v1**: corrupt-sheet alerts) | v1: `sheetId, applicationNo, shift, status (read \| needs_review \| corrupt), marks, unreadable[], imageKey, sha256, uploadId`; **v2 adds `hubId`** | Emitted **only the first time** a barcode is stored. Re-uploads never re-announce it. Scenario 17: both versions live at once. |
 | `scoring.key_published` (1) | scoring | *(none)* | `shift, version, status (provisional \| final), reason` | |
 | `scoring.marks_revised` (1) | scoring (worker) | *(results reads marks by reference when an operator publishes)* | `normVersion, keyVersions{shift: version}, allKeysFinal, sheets, reason` | Marks are read by reference from `GET /marks?normVersion=`. |
 | `scoring.objection_raised` (1) | scoring | payments | `objectionId, applicationId, applicationNo, shift, question, amountPaise` | Payments opens a Rs 100 charge with reference = objection id. |
@@ -84,12 +89,12 @@ If the process dies between the `XADD` and the commit, the event is published ag
 
 **Back-pressure:** queues absorb bursts; workers pull at their own concurrency, so a slow downstream makes work wait in Redis (persisted with AOF) instead of flooding it. The SMS vendor's 100/s limit is a BullMQ global rate limiter on `notify-sms`: work beyond it waits in Redis.
 
-## How a department verifies a notification (designed, not built yet)
+## How a department verifies a notification (built: scenario 14)
 
-Department notifications (scenario 14) are not implemented. The design:
-- each POST carries `X-ParikshaHub-Signature: sha256=<HMAC of the raw body with the department's secret>` and `X-ParikshaHub-Delivery: <event id>`;
+Department notifications are delivered by the results service from a per-department outbox (`dept_notifications`). The simulator in `simulators/department` verifies them exactly as below.
+- each POST carries `X-ParikshaHub-Signature: sha256=<HMAC-SHA256 of the raw body with the department's secret>`, `X-ParikshaHub-Delivery: <notice id>` and `X-ParikshaHub-Seq: <n>`;
 - it also carries a per-department, gap-free sequence number;
 - the department recomputes the HMAC (with a constant-time compare), rejects a mismatch, ignores a delivery id it has already processed, and can request missing sequence numbers;
-- delivery uses an outbox per department, retried with exponential back-off for up to 7 days.
+- delivery uses an outbox per department, in sequence order (never seq N+1 before N), retried with exponential back-off on the platform clock for up to 7 days. The body lists the department's selection plus `changes: {added, removed, reranked}` against the previous revision.
 
 The gateway webhook already uses exactly this HMAC scheme in the other direction (`services/payments/src/gateway.ts`).
