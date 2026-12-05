@@ -1,0 +1,10 @@
+{
+  "name": "@ph/sim-messaging",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ph/shared": "*",
+    "zod": "^4.6.7"
+  }
+}
