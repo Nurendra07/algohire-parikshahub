@@ -193,9 +193,6 @@ docker compose logs | grep <trace-id>                # every log line
 | [docs/openapi.yaml](docs/openapi.yaml) | Every HTTP endpoint (gateway, services, results lookups, operator, simulators) |
 | [docs/operations.md](docs/operations.md) | The live deployment, measured numbers, admit-card release and result-day plans, monitoring and alerts, cost |
 | [deploy/README.md](deploy/README.md) | Deploying on a shared VPS: isolation, the `ph` operator commands, update, reset, teardown |
-| [docs/STATUS.md](docs/STATUS.md) | Build log: what each file does and how to demo it |
-| [docs/HANDOVER.md](docs/HANDOVER.md) | Full context for whoever picks the project up: goal, architecture, status, bugs, gaps |
-| [docs/ui-demo-guide.md](docs/ui-demo-guide.md) | Testing each requirement in the UI, and the 3-minute video script |
 
 ## Repository layout
 

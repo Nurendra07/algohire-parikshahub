@@ -480,7 +480,7 @@ Results, notifications, department delivery, the web UI and the deployment were 
 - **The allocation invariant check** reads up to 9 lakh rows per call (about 1–6 s).
 - **`services/hello`** is scaffold code, still present.
 
-**Bugs found while building, and fixed (details in STATUS.md)**
+**Bugs found while building, and fixed**
 - The event consumer committed every event separately, about 110/s: now batched.
 - **The live result revision was chosen by the latest publication time**, so an older revision scheduled for a later minute could outrank a correction. It is now the highest revision *number* whose minute has passed.
 - **`results-api` cached the live revision using the platform clock.** After the clock was moved back (as tests and operators do), the cache never refreshed. It now uses real monotonic time for the cache and the platform clock only for the decision.
@@ -501,4 +501,4 @@ How we kept control:
 - **Tests before claims.** Every scenario has an automated failure test run against the real compose stack. Nothing is marked as passing here without a run behind it. Two failures found by the full suite were investigated and fixed rather than skipped.
 - **Measured, not assumed.** Throughput numbers in operations.md come from runs on the development machine. Several design changes came straight from those measurements: batched consumers, a bigger JSON limit, parallel image writes, `ANALYZE` after bulk loads.
 - **A code knowledge graph** (graphify) was regenerated after every change and consulted before reading code, to trace impact across services.
-- **Line-by-line ownership.** [STATUS.md](STATUS.md) records, step by step, what each file does and how to demo it, so every line can be explained and changed live.
+- **Line-by-line ownership.** A private build log recorded, step by step, what each file does and how to demo it, so every line can be explained and changed live.

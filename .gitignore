@@ -26,3 +26,9 @@ graphify-out/
 Thumbs.db
 .vscode/
 .idea/
+
+# private working notes (kept locally, not part of the submission)
+CLAUDE.md
+docs/HANDOVER.md
+docs/STATUS.md
+docs/ui-demo-guide.md
