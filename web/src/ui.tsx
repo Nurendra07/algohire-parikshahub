@@ -1,4 +1,5 @@
-// Small shared UI pieces (plain on purpose: the brief judges the core, not the screens).
+// Small shared UI pieces. The look lives in styles.css (an exam board's paperwork:
+// ink for what is done, OMR red for what is still to fill in).
 import { useEffect, useState, type ReactNode } from 'react';
 
 export function Card({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
@@ -151,3 +152,30 @@ export function Intro({ title, children }: { title: string; children: ReactNode 
     </section>
   );
 }
+
+export type Step = { name: string; detail?: ReactNode; state: 'done' | 'now' | 'todo' };
+
+/** The exam as a row of OMR bubbles: a bubble fills with ink once its step has happened. */
+export function Journey({ steps, label }: { steps: Step[]; label: string }) {
+  return (
+    <ol className="journey" aria-label={label} style={{ '--n': steps.length } as React.CSSProperties}>
+      {steps.map((s, i) => (
+        <li key={s.name} className={s.state} style={{ '--i': i } as React.CSSProperties} aria-current={s.state === 'now' ? 'step' : undefined}>
+          <span className="bubble" aria-hidden="true">
+            {i + 1}
+          </span>
+          <div>
+            <div className="step-name">
+              {s.name}
+              <span className="sr-only">{s.state === 'done' ? ' (done)' : s.state === 'now' ? ' (in progress)' : ' (not yet)'}</span>
+            </div>
+            {s.detail && <div className="step-detail">{s.detail}</div>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Indian digit grouping: 1,00,000 rather than 100,000. */
+export const inr = (n?: number | null) => (n == null ? '—' : n.toLocaleString('en-IN'));

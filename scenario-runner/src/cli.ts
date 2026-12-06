@@ -20,7 +20,9 @@ const SCENARIOS: Scenario[] = [
   { n: 3, title: 'A centre cancels: only its candidates move; cards reissued; each notified once', file: 'tests/scenario-03-centre-cancel.test.ts', faults: 'centre cancelled after its cards were released' },
   { n: 4, title: 'Admit cards for a release; a worker killed mid-chunk', file: 'tests/scenario-04-admitcards.test.ts', faults: 'worker exits (code 137) after N cards' },
   { n: 5, title: 'Photo update reissues one card ahead of the bulk run', file: 'tests/scenario-05-photo-reissue.test.ts', faults: 'photo changed mid bulk release' },
+  { n: 6, title: '"Where is my card?" while cards generate: falling queue position, PDF only when ready', file: 'tests/scenario-06-card-status.test.ts', faults: 'candidates poll status and PDF during a 2,000-card release' },
   { n: 7, title: 'Hub upload breaks and resumes; same batch uploaded twice', file: 'tests/scenario-07-scanning.test.ts', faults: 'breakAfterBytes + torn chunk, duplicate and concurrent uploads, unreadable/corrupt sheets' },
+  { n: 8, title: 'Unreadable sheets go to human review; normalisation and publication wait for it', file: 'tests/scenario-08-review-blocks.test.ts', faults: 'scan-hub unreadableRate 0.2; normalise and publish attempted while sheets await review' },
   { n: 11, title: 'A scoring worker crashes during a re-score', file: 'tests/scenario-11-scoring-crash.test.ts', faults: 'scoring worker exits (code 137) after 3,000 sheets' },
   { n: 12, title: 'Results live at the announced minute; lookups from the read model only', file: 'tests/scenario-12-results.test.ts', faults: 'platform clock jumped to the minute; read model wiped and rebuilt; provisional key refused' },
   { n: 13, title: 'Notifications: SMS at 100/s with 2% silent loss, WhatsApp fallback, no duplicates', file: 'tests/scenario-13-notifications.test.ts', faults: 'SMS vendor rate limit 100/s + 2% silent drops; late WhatsApp receipts' },
@@ -32,7 +34,7 @@ const SCENARIOS: Scenario[] = [
   { n: 91, title: 'Tracing: one id across HTTP, events and jobs in every service', file: 'tests/tracing.test.ts', faults: '(none: observability)' },
   { n: 90, title: 'Property: invariants 2-3 (allocation, 150 random action sequences) and 4 (uploads, live)', file: 'services/allocation/src/allocation.property.test.ts tests/property-04-uploads.test.ts', faults: 'random sequences: apply/open/cancel/allocate; upload/break+resume/two hubs' },
   { n: 9, title: '12,000 objections filed and paid; upheld ones refunded exactly once', file: 'tests/scenario-09-objections.test.ts', faults: 'a decision sent twice; refunds checked against the gateway ledger' },
-  { n: 10, title: 'Revised key: re-score, re-normalise, explain the change', file: 'tests/scenario-10-revised-key.test.ts', faults: 'review queue blocks normalisation until resolved' },
+  { n: 10, title: 'Revised key: re-score, re-normalise, explain the change', file: 'tests/scenario-10-revised-key.test.ts', faults: 'revised key: 3 answers changed, 1 question dropped; every affected sheet re-scored' },
 ];
 
 const CHECKS: { name: string; url: string | undefined; path: string; invariants: string }[] = [

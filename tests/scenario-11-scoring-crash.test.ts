@@ -8,13 +8,23 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { api, waitFor } from './helpers.ts';
 
 const SCORE = process.env.SCORING_URL;
+const SCAN = process.env.SCANNING_URL;
+const HUB = process.env.SIM_HUB_URL;
+// Its own 4,000 shift-2 sheets (real roll numbers, a range no other test uses),
+// so the crash after 3,000 always lands mid-run, whatever data the stack had.
+const BASE = 820_000;
+const SHEETS = 4_000;
 
-describe.skipIf(!SCORE)('scenario 11: a scoring worker crashes mid re-score', () => {
+describe.skipIf(!SCORE || !SCAN || !HUB)('scenario 11: a scoring worker crashes mid re-score', () => {
   const redis = new Redis(process.env.REDIS_URL!);
   afterAll(() => redis.disconnect());
 
   it('the re-score completes with every sheet scored exactly once and one normalisation', async () => {
-    // Shift 2 holds the largest set of sheets in the demo data.
+    // Make sure shift 2 holds enough sheets (a repeat run gets duplicate_batch: they are already there).
+    const up = (await api(HUB, '/admin/upload', { hubId: 'hub-11', seed: BASE, sheets: SHEETS, startApplicationNo: BASE, shift: 2 })).body;
+    if (up.uploadId) await waitFor('shift-2 batch ingested', async () => (await api(SCAN, `/uploads/${up.uploadId}`)).body.status === 'ingested', 300_000);
+    await waitFor('sheets reached scoring', async () => (await api(SCORE, `/sheets/SH-2-${BASE + SHEETS - 1}`)).status === 200, 300_000);
+
     const keys = (await api(SCORE, '/keys/2')).body as any[];
     expect(keys.length).toBeGreaterThan(0); // demo-seed publishes provisional keys
     const prev = keys[keys.length - 1];
@@ -27,7 +37,7 @@ describe.skipIf(!SCORE)('scenario 11: a scoring worker crashes mid re-score', ()
     }
 
     // Arm the crash BEFORE the revision: the worker exits after 3,000 sheets
-    // (shift 2 holds over 10,000), mid-chunk.
+    // (shift 2 now holds at least 4,000), mid-chunk.
     const before = (await api(SCORE, '/admin/invariants')).body;
     await api(SCORE, '/admin/faults', { crashAfter: 3_000 });
     const rev0 = await api(SCORE, '/keys/2/revisions', {

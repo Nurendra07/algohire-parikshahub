@@ -100,47 +100,36 @@ Run these in a terminal, then show the effect in the UI:
 
 ---
 
-## 3. The 3-minute video (the brief's three parts)
+## 3. The 3-minute video (recorded on the live URL)
 
-The brief asks for exactly three things: **the architecture**, **one candidate through the events and queues**, and **scenario 4 or 11 run live with a worker killed**. A suggested timing:
+The brief asks for exactly three things, and "not a tour of screens": **the architecture**, **one candidate from application to published result through the events and queues**, and **scenario 4 or 11 run live with a worker killed and the invariants holding**. The plan below spends about half the time on the architecture and the problem it solves, and half on the live system.
 
-### 0:00–0:40 · Architecture
-- Show the diagram in `docs/solution.md` §4 (it renders on GitHub).
-- Say:
-  - "Seven services, each with its own Postgres schema and DB user; no service reads another's tables."
-  - "Every state change writes its event in the same transaction (an outbox); a relay publishes it to Redis Streams; consumers de-duplicate with an inbox."
-  - "Bulk work runs in BullMQ workers with retries, priorities and dead-letter queues."
-
-### 0:40–1:40 · One candidate through the system
-1. Terminal: run the two `curl` commands above with `x-trace-id: demo-trace-1`.
-2. Controller → **Trace** → `demo-trace-1` → **Show**. Read the path: applications **published** `applications.submitted` → payments **handled** it → payment → payments **published** `payments.succeeded` → applications **handled** → `applications.confirmed` → allocation **handled**.
-3. Say: "One trace id follows the candidate across services, including the asynchronous gateway confirmation." (Scoring also shows `payments.succeeded` handled: it listens for objection fees and ignores exam fees.)
-4. Then log in as a published candidate (from `runner candidates`) and show the rest of the journey:
-   - **seat**;
-   - **admit card** (PDF + QR **VALID**);
-   - **result** (rank, revision);
-   - **marks and why they changed** (trace to sheet image, key version, normalisation version).
-
-### 1:40–2:50 · Scenario 4 live, a worker killed
-Set up the screen with the Controller page (section **2. Admit cards**) next to a terminal.
-
-```bash
-docker compose up -d --scale worker-admitcards=3      # beforehand
-```
-
-1. Controller → **Release** `20000` cards. The release shows **generating**.
-2. Terminal, while it runs:
+### Before recording (about 10 minutes, once)
+1. On the VPS: give the admit-card workers company, so one can die while others carry on:
    ```bash
-   docker compose kill worker-admitcards       # kill the workers mid-run
-   docker compose up -d --scale worker-admitcards=3
+   ph compose up -d --scale worker-admitcards=3
    ```
-   Or press **Arm the crash** (300) *before* Release, and a worker exits mid-chunk by itself.
-3. Wait: the release reaches **completed**, and its **Cards** column equals what it planned. Recheck the guarantees: "Every candidate has at most one valid admit card; no card is missing…" **HOLDS**.
-   *Dry run (6 Dec): all 3 workers killed at 1,613 of 12,021 cards; after restart, completed with 12,021 / 12,021, 0 still queued, no duplicates, no missing PDFs.*
-4. Optional, for proof: `docker compose run --rm runner invariants`.
-5. Say: "The killed worker's chunk wasn't acknowledged; its lock expired and another worker took it; cards already made were skipped; the same file key was overwritten. No gaps, no duplicates."
+2. Make one candidate's trace to show. From your PC, with the operator login, apply and pay with the same trace id:
+   ```powershell
+   $U="https://parikshahub.vaskuriindustries.com"; $A="operator:<operator password>"
+   curl.exe -s -u $A -X POST "$U/api/applications/applications" -H "content-type: application/json" -H "x-trace-id: video-1" -d '{\"name\":\"Video Candidate\",\"dob\":\"2000-01-01\",\"email\":\"video@example.test\",\"phone\":\"9876543210\",\"category\":\"GEN\",\"districtPrefs\":[1,2,3]}'
+   curl.exe -s -u $A -X POST "$U/api/payments/payments" -H "content-type: application/json" -H "x-trace-id: video-1" -d '{\"applicationId\":\"<id from the first reply>\"}'
+   ```
+3. Open these tabs:
+   - the live landing page;
+   - `docs/solution.md` §4 on GitHub, scrolled to the system diagram;
+   - a second live tab logged in as **Controller**.
+4. On the Controller: acknowledge any alerts, and make sure the platform clock is on real time.
+5. Do one dry run against a stopwatch.
 
-### 2:50–3:00 · Close
-"Every scenario has an automated test, and the scenario runner re-checks every invariant afterwards. Details are in the solution document."
+### The script (what to show, what to say)
 
-**Before recording:** acknowledge all alerts, make sure the clock is on real time, and do one dry run.
+| Time | Show | Say (about) |
+|---|---|---|
+| **0:00–0:20** The problem | Landing page: the headline, the live numbers, the nine bubbles | "A state recruitment exam: up to nine lakh people apply, pay, get seats and admit cards, sit the exam on OMR sheets and get ranked results that departments hire from. The hard part isn't the screens; it's that nothing may be charged twice, seated twice, lost, or changed without a reason, while workers crash and messages arrive twice or late." |
+| **0:20–1:30** Architecture | solution.md §4: the system diagram, then the reliability diagram | "Nine services, each owning its own Postgres schema and DB user; no service reads another's tables. Every state change writes its event in the same transaction, to an outbox. A relay publishes it to Redis Streams; each consumer de-duplicates with an inbox and natural unique keys, so duplicates and out-of-order messages are harmless. A consumer that crashes leaves the message pending; it's re-claimed, and after repeated failure it goes to a dead-letter stream that raises an alert. Bulk work runs in BullMQ workers: priorities, retries with backoff, a dead-letter queue, a rate limit. The key invariants are database constraints: one fee per applicant, pre-made seat rows unique by seat and by candidate, a score unique per sheet and key version. Departments get signed, numbered notices with retries; result lookups come from a Redis read model, measured at about 10,000 a second." |
+| **1:30–2:15** One candidate through the system | Controller → **Trace** → `video-1` → Show. Then a demo candidate from the landing page: the bubble row, admit card + **QR check VALID**, rank, **why marks changed** | "One trace id follows a candidate: the application, the event payments consumed, the payment, the gateway's confirmation, and allocation receiving them, across four services and the queues between them. Here is a candidate at the end of that journey: seat, admit card with a QR anyone can check, rank in a numbered result revision, and every mark traced to the sheet, the key version and the normalisation version." |
+| **2:15–2:50** Scenario 4 live, a worker killed | Controller → Step 2 Admit cards: **Arm the crash** (300) → **Release** 5000 → the run shows generating; a worker exits mid-chunk; the run reaches **completed** with every card → scroll up: **All guarantees hold** | "I've armed a crash: the next worker to make 300 cards dies mid-chunk. Its chunk was never acknowledged, so its lock expires and another worker takes it; cards already made are skipped and the PDF key is the same, so it's overwritten, not duplicated. Completed: every card, no gaps, no duplicates; the invariant check says so." |
+| **2:50–3:00** Close | README | "Every scenario has an automated test, the runner re-checks every invariant after it, and the solution document says plainly what passes and what doesn't." |
+
+**Tips:** talk about *why*, not where to click. If the crash run is slow, cut to the completed state; the run's own record shows the restart.

@@ -133,12 +133,14 @@ await runService({
         // Done when every recipient is delivered somewhere, or all fallbacks are past their timeout.
         const [st] = (await db.execute(sql`
           select count(distinct application_no) filter (where status = 'delivered')::int as reached,
+                 count(distinct application_no)::int as contactable,
                  count(*) filter (where status = 'queued')::int as queued,
                  count(*) filter (where channel = 'sms' and status = 'sent')::int as sms_waiting,
                  count(*) filter (where channel = 'whatsapp' and status = 'sent' and sent_at > ${new Date(now - 3 * c.receiptTimeoutMs)})::int as wa_waiting
-            from ${deliveries} where campaign_id = ${c.id}`)).rows as { reached: number; queued: number; sms_waiting: number; wa_waiting: number }[];
+            from ${deliveries} where campaign_id = ${c.id}`)).rows as { reached: number; contactable: number; queued: number; sms_waiting: number; wa_waiting: number }[];
         const reached = st!.reached;
-        if (reached === c.recipients || (st!.queued === 0 && st!.wa_waiting === 0 && st!.sms_waiting === 0)) {
+        // Everyone with a phone reached (people without one are already counted as unreached).
+        if (reached === st!.contactable || (st!.queued === 0 && st!.wa_waiting === 0 && st!.sms_waiting === 0)) {
           await db
             .update(campaigns)
             .set({ status: 'completed', reached, unreached: (c.recipients ?? 0) - reached, completedAt: clock.now() })
@@ -159,7 +161,11 @@ await runService({
       await db.insert(campaigns).values({ id, revision: b.revision, messageKey, text, status: 'planning', limitN: b.limit, receiptTimeoutMs: b.receiptTimeoutMs, createdAt: clock.now() });
 
       // Recipients by reference, then phones; one SMS delivery per candidate.
+      // A ranked roll number with no applicant record (so no phone) is still a
+      // recipient: it is counted, and ends up in the campaign's "unreached"
+      // figure instead of being skipped silently.
       let total = 0;
+      let withoutContact = 0;
       for (let after: number | null = null; ; ) {
         const want: number = b.limit ? Math.min(5_000, b.limit - total) : 5_000;
         if (want <= 0) break;
@@ -172,6 +178,8 @@ await runService({
           body: JSON.stringify({ nos: page.items.map((i) => i.applicationNo) }),
         });
         const rows = phones.map((p) => ({ id: randomUUID(), campaignId: id, applicationNo: p.applicationNo, phone: p.phone, channel: 'sms' as const, status: 'queued' as const, queuedAt: clock.now() }));
+        withoutContact += page.items.length - rows.length;
+        total += page.items.length - rows.length;
         if (rows.length) {
           const inserted = await db.insert(deliveries).values(rows).onConflictDoNothing().returning({ id: deliveries.id });
           await queues.sms.queue.addBulk(inserted.map((r) => ({ name: 'send', data: { deliveryId: r.id, traceId: id }, opts: { jobId: r.id, attempts: 10, backoff: { type: 'exponential', delay: 1_000 } } })));
@@ -181,8 +189,9 @@ await runService({
         after = page.next;
       }
       await db.update(campaigns).set({ status: 'sending', recipients: total }).where(eq(campaigns.id, id));
-      log.info({ campaign: id, recipients: total }, 'campaign planned');
-      res.status(202).json({ campaignId: id, messageKey, text, recipients: total });
+      log.info({ campaign: id, recipients: total, withoutContact }, 'campaign planned');
+      if (withoutContact) log.warn({ campaign: id, withoutContact }, 'ranked roll numbers with no applicant record: counted as unreached');
+      res.status(202).json({ campaignId: id, messageKey, text, recipients: total, withoutContact });
     });
 
     // ----- operator alerts -----

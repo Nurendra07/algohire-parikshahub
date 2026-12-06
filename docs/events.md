@@ -57,18 +57,18 @@ If the process dies between the `XADD` and the commit, the event is published ag
 | `applications.confirmed` (1) | applications | allocation | `applicationId, applicationNo, appliedAt, dob, districtPrefs[3], needsGroundFloor, needsScribe, feeStatus` | Fee paid or waived. A scribe implies a ground-floor seat. |
 | `payments.succeeded` (1) | payments | applications (exam fee), scoring (objection fee) | `chargeId, applicationId, purpose (exam_fee \| objection), reference, amountPaise, attemptId, gatewayTxnId` | Emitted **exactly once per charge**: only the transition `due → paid` emits it. |
 | `payments.refund_requested` (1) | payments | payments | `refundId, chargeId, attemptId, gatewayTxnId, amountPaise, reason (duplicate_capture \| objection_upheld)` | At most one per captured attempt (UNIQUE). The handler calls the gateway refund, which is idempotent on `refundId`. |
-| `payments.refunded` (1) | payments | *(none yet; notifications planned)* | `refundId, chargeId, applicationId, purpose, reference, amountPaise, reason` | |
+| `payments.refunded` (1) | payments | *(none: recorded for audit and tracing)* | `refundId, chargeId, applicationId, purpose, reference, amountPaise, reason` | |
 | `allocation.published` (1) | allocation | admitcards | `runId, resultHash, allocated, unallocated` | 9 lakh seats are handed over **by reference**: consumers page through `GET /allocation/runs/:id/assignments`. |
 | `allocation.seat_changed` (1) | allocation (worker, amendment run) | admitcards (urgent reissue), notifications (one SMS per move) | `runId, amendsRunId, applicationId, applicationNo, centreId, centreName, district, shift, seatNo, fromCentreId, reason` | One per moved candidate when a centre cancels. |
-| `admitcards.run_completed` (1) | admitcards (worker) | *(none yet)* | `cardRunId, allocationRunId, total, durationMs` | Emitted once, when no card of the run is still queued. |
+| `admitcards.run_completed` (1) | admitcards (worker) | *(none: audit and tracing)* | `cardRunId, allocationRunId, total, durationMs` | Emitted once, when no card of the run is still queued. |
 | `admitcards.invalidated` (1) | admitcards (worker; reissue on photo change or seat move) | *(none)* | `cardId, applicationId, version, reason` | Invariant 8: the replaced card is invalid everywhere, including its QR check. |
 | `scanning.sheet_received` (**2**, and 1) | scanning (ingest worker: v2; `worker-ingest-legacy`: v1) | scoring (upgraded; upcasts v1 → hubId 'unknown'), notifications (**pinned to v1**: corrupt-sheet alerts) | v1: `sheetId, applicationNo, shift, status (read \| needs_review \| corrupt), marks, unreadable[], imageKey, sha256, uploadId`; **v2 adds `hubId`** | Emitted **only the first time** a barcode is stored. Re-uploads never re-announce it. Scenario 17: both versions live at once. |
-| `scoring.key_published` (1) | scoring | *(none)* | `shift, version, status (provisional \| final), reason` | |
+| `scoring.key_published` (1) | scoring | *(none: audit and tracing)* | `shift, version, status (provisional \| final), reason` | |
 | `scoring.marks_revised` (1) | scoring (worker) | *(results reads marks by reference when an operator publishes)* | `normVersion, keyVersions{shift: version}, allKeysFinal, sheets, reason` | Marks are read by reference from `GET /marks?normVersion=`. |
 | `scoring.objection_raised` (1) | scoring | payments | `objectionId, applicationId, applicationNo, shift, question, amountPaise` | Payments opens a Rs 100 charge with reference = objection id. |
 | `scoring.objection_upheld` (1) | scoring | payments | `objectionId, applicationId, shift, question` | Emitted once per objection (conditional `filed → upheld`). Payments refunds the captured fee once (refunds UNIQUE per attempt). |
-| `results.revision_ready` (1) | results | *(notifications, departments planned)* | `revision, normVersion, publishAt, reason, entries, changedFromPrevious` | A numbered revision is built; it becomes visible at `publishAt` (platform clock). |
-| `hello.pinged` (1) | hello | hello | `pingId, message` | Scaffold only; to be removed. |
+| `results.revision_ready` (1) | results | *(none: department notices are written in the build transaction itself (below); a notification campaign is started by an operator and reads recipients by reference)* | `revision, normVersion, publishAt, reason, entries, changedFromPrevious` | A numbered revision is built; it becomes visible at `publishAt` (platform clock). |
+| `hello.pinged` (1) | hello | hello | `pingId, message` | Scaffold only; still present, used by nothing. |
 
 ## Job queues (BullMQ)
 
@@ -89,12 +89,61 @@ If the process dies between the `XADD` and the commit, the event is published ag
 
 **Back-pressure:** queues absorb bursts; workers pull at their own concurrency, so a slow downstream makes work wait in Redis (persisted with AOF) instead of flooding it. The SMS vendor's 100/s limit is a BullMQ global rate limiter on `notify-sms`: work beyond it waits in Redis.
 
-## How a department verifies a notification (built: scenario 14)
+## Department notices (results → department servers)
 
-Department notifications are delivered by the results service from a per-department outbox (`dept_notifications`). The simulator in `simulators/department` verifies them exactly as below.
-- each POST carries `X-ParikshaHub-Signature: sha256=<HMAC-SHA256 of the raw body with the department's secret>`, `X-ParikshaHub-Delivery: <notice id>` and `X-ParikshaHub-Seq: <n>`;
-- it also carries a per-department, gap-free sequence number;
-- the department recomputes the HMAC (with a constant-time compare), rejects a mismatch, ignores a delivery id it has already processed, and can request missing sequence numbers;
-- delivery uses an outbox per department, in sequence order (never seq N+1 before N), retried with exponential back-off on the platform clock for up to 7 days. The body lists the department's selection plus `changes: {added, removed, reranked}` against the previous revision.
+Built for scenario 14 (`services/results/src/departments.ts`). These are not Redis events: departments are external HTTP servers, so the results service keeps **an outbox per department** (table `results.dept_notifications`) and delivers it by signed webhook.
 
-The gateway webhook already uses exactly this HMAC scheme in the other direction (`services/payments/src/gateway.ts`).
+**When a notice is created.** Inside the transaction that builds revision N, every department's selection is recorded (departments fill their posts from the merit list in department order). A department whose selection differs from the previous ready revision (anyone added, removed or re-ranked), or every department for the first revision, gets one notice row with the next **gap-free sequence number** for that department. Constraints: UNIQUE(department, revision) and UNIQUE(department, seq).
+
+**The request.**
+
+```http
+POST <department webhook>            (simulator: http://sim-department:4000/hooks/<departmentId>)
+content-type: application/json
+x-parikshahub-signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the department's secret>
+x-parikshahub-delivery: <notice id, uuid; the same on every retry>
+x-parikshahub-seq: <n>
+```
+
+```json
+{
+  "department": { "id": 2, "name": "Police Department", "posts": 20 },
+  "revision": 7,
+  "previousRevision": 6,
+  "reason": "Shift 2 normalisation corrected",
+  "publishAt": "2026-12-06T10:00:00.000Z",
+  "seq": 3,
+  "selected": [ { "applicationNo": 123456, "rank": 21 } ],
+  "changes": { "added": [123456], "removed": [654321], "reranked": [111222] }
+}
+```
+
+- `selected` is the department's **whole** selection in this revision (rank order), so a department that missed nothing can simply replace its list; `changes` lists roll numbers against `previousRevision` (`null` for the first).
+- No personal details: roll numbers and ranks only (invariant 10).
+- **Versioning.** This body is version 1 of the notice and carries no version field. Changes follow the same rule as events: additive fields only (departments must ignore unknown keys); a breaking change would add a `schemaVersion` field and be announced to departments before it is sent.
+
+**How a department verifies it** (exactly what `simulators/department/src/index.ts` does):
+1. Read the **raw** body bytes, before any JSON parsing.
+2. Compute `sha256=` + hex HMAC-SHA256(raw body, its secret) and compare it with `x-parikshahub-signature` in **constant time**. Mismatch → `401`, and the notice is not trusted.
+3. If `x-parikshahub-delivery` was already processed, answer `2xx` and do nothing (a retry after a lost response).
+4. Track `x-parikshahub-seq`: notices arrive in order, so a gap means something is missing. The simulator reports gaps in `GET /admin/received`.
+5. Answer `2xx` only after storing it. Anything else (timeout, `5xx`, `401`) counts as not delivered.
+
+**Delivery and retries.** A loop in the results service runs every 2 s and sends due notices oldest sequence first. A department's seq N+1 is never sent while its seq N is pending; one department being down never delays another. On failure: back-off `30 s × 2^attempts`, capped at 6 h, timed on the **platform clock**, retried for up to **7 days**, then marked `gave_up`. Status per department: `GET /admin/departments` and `GET /admin/departments/:id/notifications` on the results service.
+
+**Secrets.** Each department's secret is `HMAC-SHA256(DEPT_SECRET_SEED, "dept-<id>")`, held in the departments table (never returned by the API) and shared with the department out of band. The payment gateway's webhook to payments uses the same HMAC scheme in the other direction (`services/payments/src/gateway.ts`).
+
+## Vendor delivery receipts (SMS/WhatsApp vendor → notifications)
+
+`worker-notify` sends each delivery to the vendor (`POST /sms/send` or `/whatsapp/send` with `{to, text, clientRef, callbackUrl}`), where `clientRef` is the delivery id: the vendor de-duplicates on it, so a retried send is never delivered twice. The vendor later calls back:
+
+```http
+POST /webhooks/:channel              (channel = sms | whatsapp; notifications service)
+content-type: application/json
+
+{ "clientRef": "<delivery id, uuid>", "status": "delivered" }
+```
+
+- The receipt moves that delivery from `queued`/`sent` to `delivered` with a conditional update, so a late, duplicated or out-of-order receipt changes nothing the second time. Always answers `{ "ok": true }`.
+- No receipt within the campaign's timeout (default 10 min) → one WhatsApp delivery for that candidate (UNIQUE(campaign, candidate, channel)).
+- The receipt endpoint is not signed (the simulated vendor does not sign); a real vendor's signature check would sit here, and on the live URL the route is behind the operator login.

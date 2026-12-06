@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, fmt } from './api.ts';
-import { Badge, Card, Explain, Intro, Msg, useAction, usePoll } from './ui.tsx';
+import { Badge, Card, Explain, Intro, Journey, Msg, useAction, usePoll, type Step } from './ui.tsx';
 
 export function Candidate() {
   const { data, error, refresh } = usePoll(() => api('/me'), 10_000);
@@ -14,11 +14,37 @@ export function Candidate() {
   const { application: a, payments: p, seat, admitCard: card, marks, result } = data;
   const fee = p?.charges?.find((c: any) => c.purpose === 'exam_fee');
 
+  // Where this candidate is in the exam: a bubble fills once its step has happened.
+  const paid = !!a && a.feeStatus !== 'due';
+  const hasCard = card?.status === 'ready';
+  const hasSheet = !!marks?.history?.length;
+  const hasResult = !!result?.revision;
+  const flags = [!!a, paid, !!seat, hasCard, hasSheet, hasSheet, hasSheet, hasResult];
+  const firstOpen = flags.indexOf(false);
+  const st = (i: number): Step['state'] => (flags[i] ? 'done' : i === firstOpen ? 'now' : 'todo');
+  const steps: Step[] = [
+    { name: 'Applied', detail: a ? fmt(a.appliedAt).split(',')[0] : undefined, state: st(0) },
+    { name: 'Fee paid', detail: paid ? '₹500, once' : 'Due', state: st(1) },
+    { name: 'Seat given', detail: seat ? `${seat.centreName}, shift ${seat.shift}` : 'Not yet', state: st(2) },
+    { name: 'Admit card', detail: hasCard ? 'Ready to download' : card?.status === 'queued' ? 'Being made' : 'Not released', state: st(3) },
+    { name: 'Exam sat', detail: hasSheet ? 'Your OMR sheet' : 'Not yet', state: st(4) },
+    { name: 'Sheet scanned', detail: hasSheet ? 'Read and stored' : 'Not yet', state: st(5) },
+    { name: 'Marked', detail: hasSheet ? `Against key v${marks.history.at(-1).keyVersion}` : 'Not yet', state: st(6) },
+    { name: 'Result', detail: hasResult ? `Rank ${result.rank} of ${result.of}` : 'Not published', state: st(7) },
+  ];
+  const where =
+    firstOpen === -1
+      ? `Your result is out: rank ${result.rank} of ${result.of}.`
+      : ['Your application is not found.', 'Your exam fee is due.', 'Seats have not been allocated yet.', 'Your admit card has not been released yet.', 'You have not sat the exam yet (no answer sheet on record).', '', '', 'Results have not been published yet.'][firstOpen];
+
   return (
     <div className="stack">
-      <Intro title="Your exam, from application to result">
-        <p>Everything about your exam in one place: your fee, your centre, your admit card, your marks and your result. You only ever see your own details.</p>
+      <Intro title={a ? `${a.name}, roll number ${a.applicationNo}` : 'Your exam'}>
+        <p>{where} Below is every step of your exam. You only ever see your own details.</p>
       </Intro>
+      <section className="card" aria-label="Your progress">
+        <Journey label="Your exam, step by step" steps={steps} />
+      </section>
       <Card title="Your application" right={<button onClick={refresh}>Refresh</button>}>
         <Explain what="Your application and whether the ₹500 exam fee is paid." why="You are charged the fee once, even if the payment gateway times out or confirms twice; any extra charge is refunded automatically." />
         {a ? (
@@ -76,8 +102,8 @@ export function Candidate() {
               <p>
                 <a href="/api/gw/me/admit-card.pdf" target="_blank" rel="noreferrer">
                   Download PDF
-                </a>{' '}
-                ·{' '}
+                </a>
+                {'   '}
                 <a href={`/api/gw/verify/${card.cardId}`} target="_blank" rel="noreferrer">
                   QR check
                 </a>
@@ -98,10 +124,10 @@ export function Candidate() {
         {result?.revision ? (
           <>
             <p className="big">
-              Rank <b>{result.rank}</b> of {result.of} · normalised <b>{result.normalised.toFixed(2)}</b> · raw {result.raw}
+              Rank <b>{result.rank}</b> of {result.of}, normalised marks <b>{result.normalised.toFixed(2)}</b> (raw {result.raw})
             </p>
             <p className="muted">
-              Revision {result.revision}: {result.revisionReason} · published {fmt(result.publishedAt)}
+              Result revision {result.revision}, "{result.revisionReason}", published {fmt(result.publishedAt)}
             </p>
             {result.changedSincePrevious && (
               <p>

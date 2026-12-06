@@ -52,7 +52,7 @@ export function Controller() {
       <Msg text={act.msg?.text} error={act.msg?.error} />
 
       {/* ---------------- A. Health ---------------- */}
-      <Section label="A · Right now" title="Is everything safe?" intro="Checked live against every service, every 15 seconds." />
+      <Section label="Now" title="Is everything safe?" intro="Checked live against every service, every 15 seconds." />
       <div className="grid2">
         <Card title={allPass === null ? 'Checking the guarantees…' : allPass ? 'All guarantees hold' : 'A guarantee is broken'} right={<button onClick={checks.refresh}>Recheck</button>}>
           <Explain
@@ -67,7 +67,7 @@ export function Controller() {
                 <Badge ok={i.ok}>{i.ok ? 'HOLDS' : 'BROKEN'}</Badge>
                 <span>{g.text}</span>
                 <span className="muted small">
-                  {g.inv} · {i.ms} ms
+                  {g.inv}, {i.ms} ms
                 </span>
               </div>
             );
@@ -80,7 +80,7 @@ export function Controller() {
       </p>
 
       {/* ---------------- B. The exam, step by step ---------------- */}
-      <Section label="B · The exam, step by step" title="1. Seat allocation" />
+      <Section label="Step 1" title="Seat allocation" />
       <Card title="Who sits where">
         <Explain
           what="Each allocation run places every confirmed applicant in a seat: accessibility needs first (ground floor, scribe beside them), then by district preference and application time. The published run is marked current."
@@ -134,7 +134,7 @@ export function Controller() {
         </table>
       </Card>
 
-      <Section label="B · The exam, step by step" title="2. Admit cards" />
+      <Section label="Step 2" title="Admit cards" />
       <Card title="Releasing admit cards">
         <Explain
           what="A release generates one PDF admit card (with a QR check) per candidate, in the background, in chunks of 250. Each row is one release: planning → generating → completed."
@@ -198,7 +198,7 @@ Candidates who already have a valid card are skipped. Generation runs in the bac
         <p className="muted small">"Single-card reissue" rows are urgent regenerations (a new photo, or a cancelled centre). They jump ahead of bulk releases.</p>
       </Card>
 
-      <Section label="B · The exam, step by step" title="3. Answer keys" />
+      <Section label="Step 3" title="Answer keys" />
       <Card title="Answer key per shift">
         <Explain
           what="Each shift has its own paper and its own versioned answer key: provisional first (candidates may object), then final."
@@ -249,7 +249,7 @@ Candidates who already have a valid card are skipped. Generation runs in the bac
         </button>
       </Card>
 
-      <Section label="B · The exam, step by step" title="4. Results" />
+      <Section label="Step 4" title="Results" />
       <Card title="Publishing results">
         <Explain
           what="Each publication is a numbered revision with a reason, scheduled for an announced minute. Before that minute nobody can see it; at that minute everyone sees it at once."
@@ -300,7 +300,7 @@ Candidates who already have a valid card are skipped. Generation runs in the bac
       </Card>
 
       {/* ---------------- C. Tools ---------------- */}
-      <Section label="C · Tools" title="Platform clock and tracing" />
+      <Section label="Tools" title="Platform clock and tracing" />
       <div className="grid2">
         <Card title="Platform clock">
           <Explain

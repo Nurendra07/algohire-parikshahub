@@ -1,6 +1,6 @@
 # ParikshaHub
 
-An event-driven exam platform for a fictional recruitment board: 9 lakh applicants, 450 centres, 3 shifts, scanned answer sheets and revised answer keys. It takes a candidate from **application and fee → seat allocation → admit card → sheet scanning → scoring → revised key and re-normalisation**. It is built to keep its invariants when parts fail, retry, restart or receive duplicate messages.
+An event-driven exam platform for a fictional recruitment board: 9 lakh applicants, 450 centres, 3 shifts, scanned answer sheets and revised answer keys. It takes a candidate from **application and fee → seat allocation → admit card → sheet scanning → scoring → revised key and re-normalisation → result published at the minute → SMS/WhatsApp notification**, and tells recruiting departments, with signed notices, when their selection changes. It is built to keep its invariants when parts fail, retry, restart or receive duplicate messages.
 
 - **Live:** https://parikshahub.vaskuriindustries.com (1 lakh applicants; 3,000 of them have sheets, admit cards and a published result. Staff logins are in the submission form; candidate logins below.)
 - **Walkthrough video (≤ 3 min):** *(link added at submission)*
@@ -23,8 +23,9 @@ docker compose up -d --build
 
 That starts everything:
 - Postgres, Redis and object storage;
-- the 6 services and 4 kinds of worker;
-- the payment-gateway and scanning-hub simulators;
+- 9 services (applications, payments, allocation, admitcards, scanning, scoring, results, notifications, and the `hello` scaffold), plus `results-api` for lookups and the `gateway` that serves the web UI;
+- 6 kinds of worker: `worker-allocation`, `worker-admitcards`, `worker-ingest`, `worker-ingest-legacy` (still emits event v1, for scenario 17), `worker-scoring`, `worker-notify`;
+- 4 simulators: payment gateway, scanning hub, SMS/WhatsApp vendor, department servers;
 - a one-shot `demo-seed` that creates demo data.
 
 **Demo data:**
@@ -52,8 +53,9 @@ The 9-lakh seed takes about 3 min to insert, and about 16 min until allocation h
 | sim: SMS/WhatsApp vendor | http://localhost:4003 | 100/s limit, 2% silent drops, late receipts |
 | sim: payment gateway | http://localhost:4001 | fault switches: `/admin/faults` |
 | sim: scanning hub | http://localhost:4002 | `POST /admin/upload` |
+| sim: department servers | http://localhost:4004 | verify signed notices; `/admin/down`, `/admin/up`, `/admin/received` |
 
-In production everything sits behind Caddy at `https://<domain>/api/<service>/…`.
+In production everything sits behind Caddy at `https://<domain>/api/<service>/…`. Only the web UI, `/api/gw/*` and the result lookups `/api/results/*` are public; every other `/api/*` path needs the operator login.
 
 ## Tests
 
@@ -61,7 +63,7 @@ In production everything sits behind Caddy at `https://<domain>/api/<service>/�
 docker compose run --rm tests
 ```
 
-This runs every unit and integration test against the running stack: 32 tests across 9 files, about 9 minutes, most of it the two live 9-lakh allocation runs. It covers:
+This runs every unit and integration test against the running stack: 52 tests across 25 files, about 10 minutes on the 9-lakh stack. Last full run (6 Dec): 50 of 52 passed; the two failures were fixed and re-run green ([docs/solution.md §6](docs/solution.md)). It covers:
 - the marking rules (including the brief's worked example);
 - event versioning;
 - the 9-lakh allocation property checks;
@@ -105,7 +107,7 @@ curl "localhost:3104/admin/invariants"       # no gaps, no duplicates
 ## Scale a worker
 
 ```bash
-docker compose up -d --scale worker-admitcards=3   # or worker-allocation, worker-ingest, worker-scoring
+docker compose up -d --scale worker-admitcards=3   # or worker-allocation, worker-ingest, worker-scoring, worker-notify
 ```
 
 Each worker kind is its own container type. You can scale, stop, kill or restart any single component while the rest carry on.
@@ -162,6 +164,16 @@ The **controller** screen follows the exam in order:
 5. **Candidate** (`runner candidates`): see the result, the reasons marks changed, and the admit card PDF and QR check.
 6. **Department:** the same revision's merit list.
 
+## How one candidate moves through the system
+
+Every arrow below is an event (**outbox → Redis stream → consumer inbox**) or a BullMQ job; the diagrams are in [docs/solution.md §4](docs/solution.md#4-architecture).
+
+1. **applications** stores the application → `applications.submitted` → **payments** opens the fee charge; the gateway's signed callback triggers a status query, and `payments.succeeded` → applications marks the fee paid → `applications.confirmed` → **allocation**.
+2. **allocation** queues a run (`worker-allocation`): a pure function of its input, written in one transaction → `allocation.published` → **admitcards** plans the release; `worker-admitcards` writes PDFs to S3 in stable chunks.
+3. The scanning hub uploads sheets (resumable, per-chunk SHA-256) → **scanning** queues ingest (`worker-ingest`) → `scanning.sheet_received` → **scoring** scores it against the shift's current key; unreadable sheets go to the reviewer, corrupt ones raise an alert.
+4. A key revision runs the re-score saga (`worker-scoring`) and a new normalisation. **results** checks the readiness gate, builds numbered revision N, writes the Redis read model for `results-api`, and schedules it for its minute.
+5. In the same build transaction, each department whose selection changed gets a **signed, sequenced notice**; **notifications** sends one SMS per candidate at ≤ 100/s (`worker-notify`), with one WhatsApp fallback when no receipt arrives.
+
 ## Trace a request
 
 Send `x-trace-id: <anything>` with a request. The same id follows it through every service, event and job, including the asynchronous payment confirmation:
@@ -175,12 +187,14 @@ docker compose logs | grep <trace-id>                # every log line
 
 | Document | What's in it |
 |---|---|
-| [docs/solution.md](docs/solution.md) | Derived requirements, conflicts and decisions, architecture diagram, boundaries, decision records, scenario status, known limitations, use of AI |
+| [docs/solution.md](docs/solution.md) | Derived requirements, conflicts and decisions, the system / reliability / deployment diagrams, boundaries, decision records, scenario status, known limitations, use of AI |
 | [docs/business-logic.md](docs/business-logic.md) | Every business rule in plain language, plus assumptions |
-| [docs/events.md](docs/events.md) | Every event and queue: shapes, versions, producers, consumers, retry rules; how a department verifies a notification |
-| [docs/openapi.yaml](docs/openapi.yaml) | Every HTTP endpoint (public, operator, simulators) |
-| [docs/operations.md](docs/operations.md) | Deployment, measured numbers, admit-card release and result-day plans, monitoring, cost |
+| [docs/events.md](docs/events.md) | Every event and queue: shapes, versions, producers, consumers, retry rules; department notices (signature, sequence, how to verify); vendor receipts |
+| [docs/openapi.yaml](docs/openapi.yaml) | Every HTTP endpoint (gateway, services, results lookups, operator, simulators) |
+| [docs/operations.md](docs/operations.md) | The live deployment, measured numbers, admit-card release and result-day plans, monitoring and alerts, cost |
+| [deploy/README.md](deploy/README.md) | Deploying on a shared VPS: isolation, the `ph` operator commands, update, reset, teardown |
 | [docs/STATUS.md](docs/STATUS.md) | Build log: what each file does and how to demo it |
+| [docs/HANDOVER.md](docs/HANDOVER.md) | Full context for whoever picks the project up: goal, architecture, status, bugs, gaps |
 | [docs/ui-demo-guide.md](docs/ui-demo-guide.md) | Testing each requirement in the UI, and the 3-minute video script |
 
 ## Repository layout
@@ -188,11 +202,13 @@ docker compose logs | grep <trace-id>                # every log line
 ```
 packages/shared/   envelope, event catalogue + versioning, outbox/relay, inbox consumer, queues, clock, tracing, storage
 services/<name>/   one service each: schema + migrations (drizzle/), HTTP API, event handlers
-workers/<name>/    BullMQ workers (allocation, admitcards, ingest, scoring)
-simulators/        payment gateway, scanning hub (fault switches)
+workers/<name>/    BullMQ workers (allocation, admitcards, ingest, scoring, notify)
+simulators/        payment gateway, scanning hub, SMS/WhatsApp vendor, department servers (fault switches)
+web/               React + Vite UI, served by services/gateway
 scenario-runner/   the scenario runner CLI
 scripts/           bootstrap (DB roles, buckets), demo-seed
 tests/             integration tests per scenario
-deploy/            Caddyfile;  compose.prod.yml is the production override
+load/              lookup load test (autocannon)
+deploy/            Caddyfile, nginx site, systemd slice, ph.sh, reset-demo.sh, teardown.sh;  compose.prod.yml is the production override
 docs/              documents above
 ```

@@ -29,9 +29,13 @@ describe.skipIf(!NOTIFY || !VENDOR || !LOOKUP)('scenario 13: SMS at 100/s with 2
     }, 900_000);
     const seconds = Math.round((Date.now() - t0) / 1000);
 
-    // Everyone reached through at least one channel.
-    expect(done.reached).toBe(c.recipients);
-    expect(done.unreached).toBe(0);
+    // Everyone with contact details reached through at least one channel. A
+    // ranked roll number with no applicant record (test uploads) has no phone:
+    // it is counted as unreached, never skipped silently.
+    const contactable = c.recipients - c.withoutContact;
+    expect(contactable).toBeGreaterThan(0);
+    expect(done.reached).toBe(contactable);
+    expect(done.unreached).toBe(c.withoutContact);
 
     const vendor = (await api(VENDOR, '/admin/stats')).body;
     const count = (ch: string, st: string) => done.deliveries.filter((d: any) => d.channel === ch && d.status === st).reduce((n: number, d: any) => n + d.n, 0);
@@ -43,7 +47,7 @@ describe.skipIf(!NOTIFY || !VENDOR || !LOOKUP)('scenario 13: SMS at 100/s with 2
     expect(vendor.sms.dropped).toBeGreaterThan(0);
     expect(smsSilent).toBe(vendor.sms.dropped);
     expect(wa).toBeGreaterThanOrEqual(vendor.sms.dropped);
-    expect(smsDelivered + vendor.sms.dropped).toBe(c.recipients);
+    expect(smsDelivered + vendor.sms.dropped).toBe(contactable);
 
     // The 100/s limit held at the vendor, and nobody received a duplicate on any channel.
     expect(vendor.sms.maxSeen).toBeLessThanOrEqual(100);
@@ -52,7 +56,7 @@ describe.skipIf(!NOTIFY || !VENDOR || !LOOKUP)('scenario 13: SMS at 100/s with 2
     expect(inv.invariant9).toEqual({ sentTwiceOnOneChannel: [], unreachedAfterAllChannels: [] });
 
     console.log(
-      `notified ${c.recipients} in ${seconds}s: SMS delivered ${smsDelivered}, silently dropped ${vendor.sms.dropped} -> WhatsApp ${wa}; ` +
+      `notified ${contactable} of ${c.recipients} (${c.withoutContact} without contact details) in ${seconds}s: SMS delivered ${smsDelivered}, silently dropped ${vendor.sms.dropped} -> WhatsApp ${wa}; ` +
         `vendor max ${vendor.sms.maxSeen}/s, 429s ${vendor.sms.rejected} (retried, not duplicated); duplicates 0`,
     );
   }, 1_200_000);

@@ -111,6 +111,34 @@ app.get('/api/gw/auth/me', (req, res) => {
 // ---------- public: the admit-card QR check (no login; masked details only) ----------
 app.get('/api/gw/verify/:cardId', async (req, res) => pass(res, await call(U.admitcards, `/verify/${z.uuid().parse(req.params.cardId)}`)));
 
+// ---------- public: the landing page's live numbers (no login, cached 30 s) ----------
+// Counts only, plus three demo candidate logins (fake seeded people from the
+// live merit list) so a visitor can try the candidate view. Set
+// PUBLIC_DEMO_LOGINS=false to hide those on a real exam.
+let summary: { at: number; body: unknown } | null = null;
+app.get('/api/gw/public/summary', async (_req, res) => {
+  if (summary && Date.now() - summary.at < 30_000) return void res.json(summary.body);
+  const [apps, alloc, live] = await Promise.all([call(U.applications, '/admin/stats'), call(U.allocation, '/allocation/runs'), call(U.resultsApi, '/results')]);
+  let demoCandidates: { rollNo: number; dob: string; rank: number }[] = [];
+  if (process.env.PUBLIC_DEMO_LOGINS !== 'false' && live.body?.published) {
+    const merit = await call(U.results, `/admin/publications/${live.body.revision}/merit?limit=3`);
+    const nos = (merit.body ?? []).map((m: any) => m.applicationNo);
+    const people = nos.length ? okOrNull(await call(U.applications, '/applications/lookup-by-no', { body: { nos } })) : [];
+    const dob = new Map<number, string>((people ?? []).map((p: any) => [p.applicationNo, p.dob]));
+    demoCandidates = (merit.body ?? []).filter((m: any) => dob.has(m.applicationNo)).map((m: any) => ({ rollNo: m.applicationNo, dob: dob.get(m.applicationNo)!, rank: m.rank }));
+  }
+  const body = {
+    applicants: apps.body?.applications ?? null,
+    seated: (Array.isArray(alloc.body) ? alloc.body.find((r: any) => r.isCurrent)?.allocated : null) ?? null,
+    result: live.body?.published ? { revision: live.body.revision, ranked: live.body.total, reason: live.body.reason, publishedAt: live.body.publishedAt } : null,
+    demoCandidates,
+    // Only on a local stack (no HTTPS) are the staff logins the public '-demo' ones.
+    staffDemoPasswords: !SECURE,
+  };
+  summary = { at: Date.now(), body };
+  res.json(body);
+});
+
 // ---------- candidate: only their own data ----------
 const cand = requireRole('candidate');
 

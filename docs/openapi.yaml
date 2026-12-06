@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ParikshaHub API
-  version: 0.1.0
+  version: 1.0.0
   description: |
     Public, operator and simulator endpoints of every ParikshaHub service.
     In production every service sits behind Caddy at `/api/<service>/...`;
@@ -9,12 +9,18 @@ info:
 
     - Every request may carry `x-trace-id`; it is echoed back and follows the
       request through events and jobs.
-    - `/admin/*` endpoints (operations, fault injection, invariant checks)
-      require the operator login (HTTP basic auth at Caddy).
+    - On the live URL only three things are public: the web UI, the gateway's
+      role-checked API (`/api/gw/*`, session cookie `ph_session`, rate-limited
+      per IP) and result lookups (`/api/results/*`). Every other `/api/*` path
+      (raw service and simulator APIs) needs the operator login (HTTP basic
+      auth at Caddy). Paths marked `operator` below are the ones people use for
+      operations, fault injection and invariant checks.
     - Errors are `{ "error": "<message>" }`; validation errors add `issues`.
-
-    Not built yet (see docs/solution.md): results, notifications, objections
-    and department endpoints.
+    - Every service also answers `GET /health`.
+    - The scaffold service `hello` is not routed by Caddy and is not listed.
+    - Department webhooks (`POST /hooks/{dept}` on the department simulator)
+      and vendor receipts (`POST /webhooks/{channel}` on notifications) are
+      described in docs/events.md.
 servers:
   - url: https://parikshahub.vaskuriindustries.com
     description: Live deployment
@@ -26,8 +32,13 @@ components:
     operator:
       type: http
       scheme: basic
-      description: Operator login, enforced by Caddy on every /admin path.
+      description: Operator login, enforced by Caddy on every /api path except /api/gw/* and /api/results/*.
   parameters:
+    Revision:
+      name: revision
+      in: path
+      required: true
+      schema: { type: integer }
     TraceId:
       name: x-trace-id
       in: header
@@ -71,6 +82,31 @@ components:
         sheetId: { type: string, description: barcode printed on the sheet }
         length: { type: integer }
         sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    VendorSend:
+      type: object
+      required: [to, text, clientRef, callbackUrl]
+      properties:
+        to: { type: string, minLength: 5 }
+        text: { type: string }
+        clientRef: { type: string, description: 'idempotency key: the notifications delivery id' }
+        callbackUrl: { type: string, format: uri, description: 'receipts are POSTed here: {clientRef, status: delivered}' }
+    DepartmentNotice:
+      type: object
+      required: [department, revision, previousRevision, reason, publishAt, seq, selected, changes]
+      properties:
+        department: { type: object, properties: { id: { type: integer }, name: { type: string }, posts: { type: integer } } }
+        revision: { type: integer }
+        previousRevision: { type: [integer, 'null'] }
+        reason: { type: string }
+        publishAt: { type: string, format: date-time }
+        seq: { type: integer, description: gap-free per department }
+        selected: { type: array, items: { type: object, properties: { applicationNo: { type: integer }, rank: { type: integer } } } }
+        changes:
+          type: object
+          properties:
+            added: { type: array, items: { type: integer } }
+            removed: { type: array, items: { type: integer } }
+            reranked: { type: array, items: { type: integer } }
     Key:
       type: object
       required: [shift, answers]
@@ -119,6 +155,26 @@ paths:
       security: [{ operator: [] }]
       summary: Seed progress
       responses: { '200': { description: '{state, target, inserted, startedAt, finishedAt}' } }
+  /api/applications/admin/stats:
+    get: { tags: [applications, operator], security: [{ operator: [] }], summary: Applicant count, responses: { '200': { description: '{applications}' } } }
+  /api/applications/applications/lookup-by-no:
+    post:
+      tags: [applications]
+      summary: Bulk lookup by roll number (service-to-service; notifications reads phones, the gateway reads demo dates of birth)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [nos], properties: { nos: { type: array, maxItems: 10000, items: { type: integer } } } } } } }
+      responses: { '200': { description: '[{id, applicationNo, dob, phone}]' } }
+  /api/applications/applications/{id}/photo:
+    post:
+      tags: [applications]
+      summary: 'Upload a new photo (raw image bytes, max 2 MB); emits applications.photo_updated, which reissues a generated card at urgent priority (scenario 5)'
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { image/*: { schema: { type: string, format: binary } }, application/octet-stream: { schema: { type: string, format: binary } } } }
+      responses: { '200': { description: '{applicationId, photoKey}' }, '400': { description: Empty body }, '404': { description: No such application } }
+    get:
+      tags: [applications]
+      summary: The photo bytes (service-to-service; admit cards embed it)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Image bytes, content: { application/octet-stream: { schema: { type: string, format: binary } } } }, '404': { description: No photo } }
 
   # ---------------- payments ----------------
   /api/payments/payments:
@@ -156,6 +212,8 @@ paths:
       security: [{ operator: [] }]
       summary: 'Invariant 1: no charge captured more than once net of duplicate-capture refunds'
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+  /api/payments/admin/refunds/summary:
+    get: { tags: [payments, operator], security: [{ operator: [] }], summary: 'Refunds by reason (duplicate_capture | objection_upheld) and status', responses: { '200': { description: '[{reason, status, n}]' } } }
 
   # ---------------- allocation ----------------
   /api/allocation/allocation/runs:
@@ -207,6 +265,21 @@ paths:
       summary: 'Invariants 2 and 3 plus accessibility for a run (default: latest completed)'
       parameters: [{ name: runId, in: query, schema: { type: string, format: uuid } }]
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+  /api/allocation/admin/centres/{id}/cancel:
+    post:
+      tags: [allocation, operator]
+      security: [{ operator: [] }]
+      summary: 'Cancel a centre: an amendment run re-seats only its candidates (scenario 3); emits allocation.seat_changed per move'
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: string, default: centre cancelled } } } } } }
+      responses: { '202': { description: '{runId, amends, centreId}' }, '404': { description: No such centre }, '409': { description: No published allocation, or already cancelled } }
+  /api/allocation/admin/runs/{id}/moves:
+    get:
+      tags: [allocation, operator]
+      security: [{ operator: [] }]
+      summary: Seat moves of an amendment run
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{moves, unplaced, items}' } }
 
   # ---------------- admit cards ----------------
   /api/admitcards/admin/card-runs:
@@ -309,6 +382,8 @@ paths:
       security: [{ operator: [] }]
       summary: 'Invariant 4: no sheet lost; each announced exactly once'
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+  /api/scanning/admin/event-versions:
+    get: { tags: [scanning, operator], security: [{ operator: [] }], summary: 'Event types and versions this service has emitted, with counts (scenario 17)', responses: { '200': { description: '[{type, version, n}]' } } }
 
   # ---------------- scoring ----------------
   /api/scoring/keys:
@@ -398,6 +473,262 @@ paths:
       security: [{ operator: [] }]
       summary: 'Invariants 4 and 5: never scored twice, every mark traceable, coverage of the latest normalisation'
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+  /api/scoring/objections:
+    post:
+      tags: [scoring]
+      summary: 'File an answer-key objection (Rs 100); one per candidate, shift and question. Emits scoring.objection_raised; pay with purpose objection, reference = objectionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId, applicationNo, shift, question, proposed, reason]
+              properties:
+                applicationId: { type: string, format: uuid }
+                applicationNo: { type: integer }
+                shift: { type: integer, minimum: 1, maximum: 3 }
+                question: { type: integer, minimum: 1, maximum: 150 }
+                proposed: { type: array, minItems: 1, items: { type: string, enum: [A, B, C, D] } }
+                reason: { type: string, maxLength: 1000 }
+      responses: { '201': { description: '{objectionId, status: awaiting_payment, fee, pay}' }, '200': { description: 'Already filed: {objectionId, status, duplicate: true}' }, '409': { description: No key published for the shift } }
+    get:
+      tags: [scoring, reviewer]
+      summary: Objection counts per shift, question and status
+      parameters: [{ name: shift, in: query, schema: { type: integer } }]
+      responses: { '200': { description: '[{shift, question, status, n}]' } }
+  /api/scoring/objections/{id}:
+    get:
+      tags: [scoring]
+      summary: One objection and its status (awaiting_payment, filed, upheld, rejected)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/scoring/objections/decisions:
+    post:
+      tags: [scoring, reviewer]
+      summary: 'Experts decide a question: every filed objection on it becomes upheld or rejected exactly once; upheld ones emit scoring.objection_upheld (refunded once). Repeating a decision changes nothing'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [shift, question, upheld], properties: { shift: { type: integer, minimum: 1, maximum: 3 }, question: { type: integer, minimum: 1, maximum: 150 }, upheld: { type: boolean } } } } } }
+      responses: { '200': { description: '{shift, question, upheld, decided}' } }
+  /api/scoring/attendance:
+    post:
+      tags: [scoring]
+      summary: 'Attendance from a centre, possibly late, duplicated or out of order: the newest recordedAt wins (scenario 15). An absent candidate''s sheet is flagged, not scored'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centreId, records]
+              properties:
+                centreId: { type: integer }
+                records:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [applicationNo, shift, status, recordedAt]
+                    properties:
+                      applicationNo: { type: integer }
+                      shift: { type: integer, minimum: 1, maximum: 3 }
+                      status: { type: string, enum: [present, absent] }
+                      recordedAt: { type: string, format: date-time }
+      responses: { '200': { description: '{received, applied, ignoredAsOlderOrDuplicate, flagged, restored}' } }
+  /api/scoring/attendance/{applicationNo}:
+    get:
+      tags: [scoring]
+      summary: The attendance record that currently wins for a candidate
+      parameters: [{ name: applicationNo, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: OK }, '404': { description: No attendance recorded } }
+  /api/scoring/flags:
+    get: { tags: [scoring], summary: 'Flagged sheets (absent, shift_mismatch, ...), up to 500', responses: { '200': { description: '[{sheetId, applicationNo, shift, reason, flaggedAt}]' } } }
+  /api/scoring/normalisations/{version}/readiness:
+    get:
+      tags: [scoring]
+      summary: 'Readiness gate (invariant 6): every shift''s key in this normalisation is final and latest, no sheet awaits review, every scorable sheet is in it'
+      parameters: [{ name: version, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: '{version, ready, reasons[], keyVersions}' }, '404': { description: No such normalisation } }
+
+  # ---------------- results (builder; operator paths under /api/results-admin) ----------------
+  /api/results-admin/admin/publications:
+    post:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: 'Publish a numbered revision at a minute (platform clock). Refused with the reasons unless the readiness gate passes (invariant 6). Built by a job; visible only from publishAt'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publishAt, reason]
+              properties:
+                normVersion: { type: integer, description: 'default: the latest normalisation' }
+                publishAt: { type: string, format: date-time }
+                reason: { type: string, minLength: 1 }
+      responses: { '202': { description: '{revision, normVersion, publishAt}' }, '409': { description: 'Not ready: {error, reasons[]}' } }
+    get: { tags: [results, operator], security: [{ operator: [] }], summary: The 20 latest revisions, responses: { '200': { description: OK } } }
+  /api/results-admin/admin/publications/{revision}:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: One revision (status, gate, reason, merit hash, how many results changed)
+      parameters: [{ $ref: '#/components/parameters/Revision' }]
+      responses: { '200': { description: OK }, '404': { description: No such revision } }
+  /api/results-admin/admin/publications/{revision}/entries:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: Roll numbers and ranks of a revision, keyset-paged (notifications reads recipients by reference)
+      parameters:
+        - { $ref: '#/components/parameters/Revision' }
+        - { name: after, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 10000, default: 5000 } }
+      responses: { '200': { description: '{items: [{applicationNo, rank}], next}' } }
+  /api/results-admin/admin/publications/{revision}/merit:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: Merit list in rank order, no personal details (the department view uses it)
+      parameters:
+        - { $ref: '#/components/parameters/Revision' }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 1000, default: 100 } }
+      responses: { '200': { description: '[{rank, applicationNo, normalised, raw, shift, previousRank}]' } }
+  /api/results-admin/admin/publications/{revision}/sample:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: Random roll numbers from a revision (the load test uses them)
+      parameters:
+        - { $ref: '#/components/parameters/Revision' }
+        - { name: n, in: query, schema: { type: integer, maximum: 20000, default: 2000 } }
+      responses: { '200': { description: '[applicationNo]' } }
+  /api/results-admin/admin/publications/{revision}/delete-merit:
+    post:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: 'Fault injection (scenario 18): delete a revision''s merit list from Postgres and the read model'
+      parameters: [{ $ref: '#/components/parameters/Revision' }]
+      responses: { '200': { description: '{revision, deletedEntries}' } }
+  /api/results-admin/admin/publications/{revision}/rebuild:
+    post:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: 'Rebuild a revision''s merit list from its immutable normalisation version and compare its SHA-256 merit hash with the one recorded at publication (scenario 18)'
+      parameters: [{ $ref: '#/components/parameters/Revision' }]
+      responses: { '200': { description: '{revision, entries, publishedHash, rebuiltHash, matches}' } }
+  /api/results-admin/admin/read-model/rebuild:
+    post: { tags: [results, operator], security: [{ operator: [] }], summary: Rewrite the Redis read model of every ready revision from Postgres, responses: { '200': { description: '{rebuilt: [revision]}' } } }
+  /api/results-admin/admin/departments:
+    get: { tags: [results, operator], security: [{ operator: [] }], summary: 'Departments (no secrets) with their notice counts by status (pending, delivered, gave_up)', responses: { '200': { description: OK } } }
+  /api/results-admin/admin/departments/{id}/notifications:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: One department's signed notices in sequence order (attempts, next attempt, last error)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: OK } }
+  /api/results-admin/departments/{id}/selections:
+    get:
+      tags: [results]
+      summary: A department's selection in one revision
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: revision, in: query, required: true, schema: { type: integer } }
+      responses: { '200': { description: '[{revision, departmentId, applicationNo, rank}]' } }
+  /api/results-admin/admin/clock:
+    get: { tags: [results, operator], security: [{ operator: [] }], summary: 'Platform clock: now and offset', responses: { '200': { description: '{now, offsetMs}' } } }
+    post:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: 'Move the platform clock for every service (null = real time). Shared through Redis'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [now], properties: { now: { type: [string, 'null'], format: date-time } } } } } }
+      responses: { '200': { description: '{offsetMs}' } }
+  /api/results-admin/admin/invariants:
+    get:
+      tags: [results, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariants 6 and 7: every revision passed the gate and has a reason; read model complete for every ready revision'
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
+
+  # ---------------- results-api (public lookups, Redis read model only) ----------------
+  /api/results/results:
+    get: { tags: [results-api], summary: 'The live revision: {published: false} or {published, revision, publishedAt, reason, total}', responses: { '200': { description: OK } } }
+  /api/results/results/{applicationNo}:
+    get:
+      tags: [results-api]
+      summary: 'A candidate''s result in the live revision. The same 404 for a wrong date of birth and an unknown roll number (invariant 10). Header x-served-from: redis-read-model'
+      parameters:
+        - { name: applicationNo, in: path, required: true, schema: { type: integer } }
+        - { name: dob, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200': { description: '{applicationNo, revision, publishedAt, revisionReason, rank, of, normalised, raw, shift, trace: {keyVersion, normVersion}, changedSincePrevious}' }
+        '404': { description: 'not_published, or not_found (no match for roll number + date of birth)' }
+
+  # ---------------- notifications ----------------
+  /api/notifications/admin/campaigns:
+    post:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: 'Tell everyone in a revision (recipients by reference): one SMS each at <= 100/s, one WhatsApp if no receipt within receiptTimeoutMs, never twice per channel'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer }
+                limit: { type: integer, description: Only the first N recipients (demos and tests) }
+                receiptTimeoutMs: { type: integer, minimum: 1000, default: 600000 }
+      responses: { '202': { description: '{campaignId, messageKey, text, recipients}' } }
+    get:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: Campaigns (up to 50)
+      parameters: [{ name: messageKey, in: query, schema: { type: string } }]
+      responses: { '200': { description: OK } }
+  /api/notifications/admin/campaigns/{id}:
+    get:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: A campaign with delivery counts per channel and status
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/notifications/webhooks/{channel}:
+    post:
+      tags: [notifications]
+      summary: 'Vendor delivery receipt (late, duplicated or out of order: applied once). See docs/events.md'
+      parameters: [{ name: channel, in: path, required: true, schema: { type: string, enum: [sms, whatsapp] } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [clientRef, status], properties: { clientRef: { type: string, format: uuid }, status: { type: string, enum: [delivered] } } } } } }
+      responses: { '200': { description: '{ok: true}' } }
+  /api/notifications/admin/alerts:
+    get:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: 'Operator alerts: corrupt sheets, dead-lettered events and jobs (scenario 16)'
+      parameters:
+        - { name: audience, in: query, schema: { type: string, enum: [controller, hub] } }
+        - { name: open, in: query, schema: { type: boolean } }
+      responses: { '200': { description: OK } }
+  /api/notifications/admin/alerts/{id}/ack:
+    post:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: Acknowledge an alert
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [by], properties: { by: { type: string } } } } } }
+      responses: { '200': { description: OK }, '404': { description: Not found } }
+  /api/notifications/admin/invariants:
+    get:
+      tags: [notifications, operator]
+      security: [{ operator: [] }]
+      summary: 'Invariant 9: reached on at least one channel, never twice on one channel'
+      parameters: [{ name: campaignId, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InvariantReport' } } } } }
 
   # ---------------- simulators ----------------
   /api/sim-gateway/orders:
@@ -458,6 +789,66 @@ paths:
                 unreadableRate: { type: number }
                 corruptCount: { type: integer }
       responses: { '200': { description: '{status: completed|interrupted|duplicate_batch, uploadId, ...}' } }
+  /api/sim-messaging/sms/send:
+    post:
+      tags: [simulators]
+      summary: 'SMS vendor send: hard limit 100/s (429 above it), 2% silently dropped (accepted, no receipt ever); idempotent on clientRef'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/VendorSend' } } } }
+      responses: { '200': { description: '{messageId} (or {messageId, duplicateRef: true})' }, '429': { description: Over the rate limit } }
+  /api/sim-messaging/whatsapp/send:
+    post:
+      tags: [simulators]
+      summary: 'WhatsApp vendor send: no drops by default, receipts 3-8 s late; idempotent on clientRef'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/VendorSend' } } } }
+      responses: { '200': { description: '{messageId}' }, '429': { description: Over the rate limit } }
+  /api/sim-messaging/admin/stats:
+    get: { tags: [simulators, operator], security: [{ operator: [] }], summary: 'Per channel: accepted, dropped, rejected, highest messages per second seen; phones that received a duplicate', responses: { '200': { description: OK } } }
+  /api/sim-messaging/admin/received:
+    get:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: How many times one phone received a message containing some text on a channel
+      parameters:
+        - { name: channel, in: query, required: true, schema: { type: string, enum: [sms, whatsapp] } }
+        - { name: to, in: query, required: true, schema: { type: string } }
+        - { name: text, in: query, required: true, schema: { type: string } }
+      responses: { '200': { description: '{times}' } }
+  /api/sim-messaging/admin/faults:
+    post:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: Change a channel's limit, drop rate or receipt delay
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [channel], properties: { channel: { type: string, enum: [sms, whatsapp] }, ratePerSec: { type: integer }, dropRate: { type: number, minimum: 0, maximum: 1 }, receiptMinMs: { type: integer }, receiptMaxMs: { type: integer } } } } } }
+      responses: { '200': { description: The new config } }
+  /api/sim-messaging/admin/reset:
+    post: { tags: [simulators, operator], security: [{ operator: [] }], summary: Clear the ledgers and counters, responses: { '200': { description: OK } } }
+  /api/sim-department/hooks/{dept}:
+    post:
+      tags: [simulators]
+      summary: 'A department''s webhook: verifies the HMAC signature in constant time, ignores a delivery id it has seen, records the sequence number. Shape and headers: docs/events.md'
+      parameters:
+        - { name: dept, in: path, required: true, schema: { type: integer } }
+        - { name: x-parikshahub-signature, in: header, required: true, schema: { type: string, pattern: '^sha256=[0-9a-f]{64}$' } }
+        - { name: x-parikshahub-delivery, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: x-parikshahub-seq, in: header, required: true, schema: { type: integer } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DepartmentNotice' } } } }
+      responses: { '200': { description: '{ok: true} or {ok: true, duplicate: true}' }, '401': { description: Bad signature }, '503': { description: Department switched down (fault) } }
+  /api/sim-department/admin/received:
+    get:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: What each department received, with sequence gaps, rejected signatures and re-deliveries
+      parameters: [{ name: dept, in: query, schema: { type: integer } }]
+      responses: { '200': { description: '{departments: [{department, count, seqs, gaps, items}], rejected, redeliveries, down}' } }
+  /api/sim-department/admin/down:
+    post:
+      tags: [simulators, operator]
+      security: [{ operator: [] }]
+      summary: 'Fault: these departments answer 503 until /admin/up'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [departments], properties: { departments: { type: array, items: { type: integer } } } } } } }
+      responses: { '200': { description: '{down}' } }
+  /api/sim-department/admin/up:
+    post: { tags: [simulators, operator], security: [{ operator: [] }], summary: Every department answers again, responses: { '200': { description: '{down: []}' } } }
 
   # ---------------- gateway (web UI API; session cookie ph_session) ----------------
   /api/gw/auth/candidate:
@@ -500,3 +891,29 @@ paths:
     post: { tags: [gateway, hub], summary: Upload a simulated batch (optionally drop the connection; resume), responses: { '200': { description: OK } } }
   /api/gw/dept/merit:
     get: { tags: [gateway, department], summary: Live merit list (no personal details), responses: { '200': { description: OK } } }
+  /api/gw/public/summary:
+    get: { tags: [gateway], summary: 'Login page (no login): applicant and seated counts, the live revision, and up to three demo candidate logins from the live merit list. Cached 30 s', responses: { '200': { description: '{applicants, seated, result, demoCandidates, staffDemoPasswords}' } } }
+  /api/gw/me/objections/{id}:
+    get: { tags: [gateway, candidate], summary: An objection's status, parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }], responses: { '200': { description: OK } } }
+  /api/gw/ctl/invariants:
+    get: { tags: [gateway, controller], summary: Every service's invariant report, responses: { '200': { description: OK } } }
+  /api/gw/ctl/alerts:
+    get: { tags: [gateway, controller], summary: Open alerts for the controller, responses: { '200': { description: OK } } }
+  /api/gw/alerts/{id}/ack:
+    post: { tags: [gateway, controller, hub], summary: Acknowledge an alert (recorded with the staff name), parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }], responses: { '200': { description: OK } } }
+  /api/gw/ctl/trace/{traceId}:
+    get: { tags: [gateway, controller], summary: 'Every span of one trace id: requests, events published and handled, jobs', parameters: [{ name: traceId, in: path, required: true, schema: { type: string, maxLength: 100 } }], responses: { '200': { description: OK } } }
+  /api/gw/ctl/centres:
+    get: { tags: [gateway, controller], summary: All centres, responses: { '200': { description: OK } } }
+  /api/gw/ctl/allocation-runs:
+    post: { tags: [gateway, controller], summary: 'Re-run allocation (same input, same hash)', requestBody: { content: { application/json: { schema: { type: object, properties: { publish: { type: boolean, default: true } } } } } }, responses: { '202': { description: OK } } }
+  /api/gw/ctl/normalise:
+    post: { tags: [gateway, controller], summary: 'Recompute normalisation now (after late sheets or reviews)', requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: string, maxLength: 200 } } } } } }, responses: { '202': { description: Queued } } }
+  /api/gw/rev/queue/{sheetId}:
+    post: { tags: [gateway, reviewer], summary: Resolve a sheet with the marks the reviewer read, parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [marks], properties: { marks: { type: string, pattern: '^[ABCD-]{150}$' } } } } } }, responses: { '200': { description: OK }, '409': { description: Not awaiting review } } }
+  /api/gw/rev/objections:
+    get: { tags: [gateway, reviewer], summary: Objection counts per shift, question and status, responses: { '200': { description: OK } } }
+  /api/gw/hub/alerts:
+    get: { tags: [gateway, hub], summary: Open alerts for the hub (corrupt sheets to rescan), responses: { '200': { description: OK } } }
+  /api/gw/hub/uploads:
+    get: { tags: [gateway, hub], summary: Recent uploads and their ingest results, responses: { '200': { description: OK } } }

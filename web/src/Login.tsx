@@ -1,92 +1,205 @@
-import { useState } from 'react';
+// The public front page: what ParikshaHub is, the exam as nine steps (with how
+// far this exam has got, live), and a way in for each kind of user.
+import { useEffect, useState } from 'react';
 import { api, type Me } from './api.ts';
-import { Card, Msg } from './ui.tsx';
+import { Card, inr, Journey, Msg, type Step } from './ui.tsx';
 
-const DEMO = [
-  { user: 'controller', pass: 'controller-demo', what: 'Board / controller of examinations' },
-  { user: 'reviewer', pass: 'reviewer-demo', what: 'Examiner: review queue, objections' },
-  { user: 'hub', pass: 'hub-demo', what: 'Scanning hub operator' },
-  { user: 'department', pass: 'department-demo', what: 'Recruiting department' },
+type Summary = {
+  applicants: number | null;
+  seated: number | null;
+  result: { revision: number; ranked: number; reason: string; publishedAt: string } | null;
+  demoCandidates: { rollNo: number; dob: string; rank: number }[];
+  staffDemoPasswords: boolean;
+};
+
+const ROLES = [
+  { user: 'controller', title: 'Controller', what: 'Runs the exam: seats, admit cards, answer keys, publishing results.' },
+  { user: 'reviewer', title: 'Examiner', what: 'Reads answer bubbles a scanner could not, and decides objections.' },
+  { user: 'hub', title: 'Scanning hub', what: 'Uploads scanned answer sheets, even over a poor connection.' },
+  { user: 'department', title: 'Department', what: 'Sees the merit list it fills its posts from.' },
 ];
 
 export function Login({ onLogin }: { onLogin: (m: Me) => void }) {
+  const [s, setS] = useState<Summary | null>(null);
   const [rollNo, setRollNo] = useState('');
   const [dob, setDob] = useState('');
   const [user, setUser] = useState('controller');
   const [pass, setPass] = useState('');
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const candidate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    api<Summary>('/public/summary').then(setS).catch(() => setS(null));
+  }, []);
+
+  const go = async (fn: () => Promise<Me>) => {
     setErr(null);
+    setBusy(true);
     try {
-      onLogin(await api<Me>('/auth/candidate', { rollNo: Number(rollNo), dob }));
+      onLogin(await fn());
     } catch (x: any) {
       setErr(x.message);
+    } finally {
+      setBusy(false);
     }
   };
-  const staff = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErr(null);
-    try {
-      onLogin(await api<Me>('/auth/staff', { username: user, password: pass }));
-    } catch (x: any) {
-      setErr(x.message);
-    }
-  };
+  const asCandidate = (no: number, d: string) => go(() => api<Me>('/auth/candidate', { rollNo: no, dob: d }));
+
+  const published = !!s?.result;
+  const seated = (s?.seated ?? 0) > 0;
+  const applied = (s?.applicants ?? 0) > 0;
+  const st = (done: boolean, now = false): Step['state'] => (done ? 'done' : now ? 'now' : 'todo');
+  const steps: Step[] = [
+    { name: 'Apply', detail: 'Fill in the form online', state: st(applied) },
+    { name: 'Pay the fee', detail: '₹500, never charged twice', state: st(applied) },
+    { name: 'Get a seat', detail: 'A centre near your district', state: st(seated, applied) },
+    { name: 'Admit card', detail: 'A PDF with a QR code that proves it is real', state: st(published, seated) },
+    { name: 'Sit the exam', detail: 'Answers marked on an OMR sheet', state: st(published) },
+    { name: 'Sheets scanned', detail: 'No sheet lost or counted twice', state: st(published) },
+    { name: 'Answer key', detail: 'Provisional, objections, then final', state: st(published) },
+    { name: 'Result', detail: 'Marks evened out across shifts, then ranked', state: st(published) },
+    { name: 'Selection', detail: 'Departments hire from the merit list', state: st(published) },
+  ];
 
   return (
-    <main className="login">
-      <h1>ParikshaHub</h1>
-      <p className="muted">Saptagiri State Recruitment Board: written examination 2027</p>
-      <Msg text={err} error />
-      <div className="grid2">
-        <Card title="Candidate">
-          <form onSubmit={candidate}>
-            <label>
-              Roll / application number
-              <input value={rollNo} onChange={(e) => setRollNo(e.target.value)} inputMode="numeric" required />
-            </label>
-            <label>
-              Date of birth
-              <input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
-            </label>
-            <button type="submit">Log in</button>
-          </form>
-          <p className="muted small">Demo candidates: see the README for a roll number and date of birth (e.g. from the demo data).</p>
-        </Card>
-        <Card title="Staff">
-          <form onSubmit={staff}>
-            <label>
-              Username
-              <input value={user} onChange={(e) => setUser(e.target.value)} required />
-            </label>
-            <label>
-              Password
-              <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} required />
-            </label>
-            <button type="submit">Log in</button>
-          </form>
-          <details>
-            <summary className="small">Demo accounts (demo data only)</summary>
-            <table>
-              <tbody>
-                {DEMO.map((d) => (
-                  <tr key={d.user}>
-                    <td>
-                      <button className="link" type="button" onClick={() => (setUser(d.user), setPass(d.pass))}>
-                        {d.user}
-                      </button>
-                    </td>
-                    <td className="mono">{d.pass}</td>
-                    <td className="muted small">{d.what}</td>
-                  </tr>
+    <>
+      <header className="landing-top">
+        <b>ParikshaHub</b>
+        <span className="muted">Saptagiri State Recruitment Board, written examination 2027</span>
+      </header>
+      <main>
+        <section className="hero">
+          <h1>One recruitment exam, from application form to job offer.</h1>
+          <p className="lede">
+            Up to nine lakh people apply, pay a fee, get a seat and an admit card, sit the exam on OMR answer sheets, and receive a ranked
+            result that government departments hire from. ParikshaHub runs every step, and makes sure each happens exactly once: no fee
+            charged twice, no seat given twice, no answer sheet lost, no mark changed without a reason.
+          </p>
+          {s && (
+            <ul className="facts" aria-label="This exam so far">
+              <li>
+                <span className="n">{inr(s.applicants)}</span>
+                <span className="l">people applied</span>
+              </li>
+              <li>
+                <span className="n">{inr(s.seated)}</span>
+                <span className="l">have an exam seat</span>
+              </li>
+              <li>
+                <span className="n">{s.result ? inr(s.result.ranked) : 'Not yet'}</span>
+                <span className="l">{s.result ? `ranked in result revision ${s.result.revision}` : 'results published'}</span>
+              </li>
+            </ul>
+          )}
+        </section>
+
+        <section className="block">
+          <h2>How the exam works</h2>
+          <p>Nine steps, in order. A filled bubble means this exam has reached that step.</p>
+          <Journey label="The exam, step by step" steps={steps} />
+        </section>
+
+        <section className="block" id="try">
+          <h2>Try it</h2>
+          <p>Everything here is demo data: the people, marks and payments are generated, not real.</p>
+          <Msg text={err} error />
+          <div className="try">
+            <Card title="As a candidate">
+              <p className="muted small" style={{ marginTop: 0 }}>
+                See one person's exam: their fee, seat, admit card, marks and rank.
+              </p>
+              {!!s?.demoCandidates.length && (
+                <div className="demo-list">
+                  {s.demoCandidates.map((c) => (
+                    <button key={c.rollNo} type="button" disabled={busy} onClick={() => asCandidate(c.rollNo, c.dob)}>
+                      Roll {c.rollNo}, rank {c.rank}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  asCandidate(Number(rollNo), dob);
+                }}
+              >
+                <div className="row">
+                  <label className="grow">
+                    Roll number
+                    <input value={rollNo} onChange={(e) => setRollNo(e.target.value)} inputMode="numeric" required />
+                  </label>
+                  <label className="grow">
+                    Date of birth
+                    <input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
+                  </label>
+                </div>
+                <button type="submit" disabled={busy}>
+                  Log in as candidate
+                </button>
+              </form>
+            </Card>
+
+            <Card title="As exam staff">
+              <ul className="roles">
+                {ROLES.map((r) => (
+                  <li key={r.user}>
+                    <b>{r.title}</b>
+                    <span className="muted">{r.what}</span>
+                  </li>
                 ))}
-              </tbody>
-            </table>
-          </details>
-        </Card>
-      </div>
-    </main>
+              </ul>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  go(() => api<Me>('/auth/staff', { username: user, password: pass }));
+                }}
+              >
+                <div className="row">
+                  <label className="grow">
+                    Role
+                    <select value={user} onChange={(e) => setUser(e.target.value)}>
+                      {ROLES.map((r) => (
+                        <option key={r.user} value={r.user}>
+                          {r.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="grow">
+                    Password
+                    <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} required />
+                  </label>
+                </div>
+                <button type="submit" disabled={busy}>
+                  Log in as staff
+                </button>
+              </form>
+              <p className="muted small">
+                {s?.staffDemoPasswords ? (
+                  <>
+                    Local demo: the password is the role name plus <span className="mono">-demo</span>, e.g.{' '}
+                    <button type="button" className="link" onClick={() => setPass(`${user}-demo`)}>
+                      fill it in
+                    </button>
+                    .
+                  </>
+                ) : (
+                  'Staff passwords are shared with reviewers separately.'
+                )}
+              </p>
+            </Card>
+          </div>
+        </section>
+
+        <footer className="landing-foot">
+          Built as an event-driven system: nine services that each own their data, background workers with retries, Postgres, Redis and
+          S3-compatible file storage.{' '}
+          <a href="https://github.com/Nurendra07/algohire-parikshahub" target="_blank" rel="noreferrer">
+            Source code and design documents
+          </a>
+          .
+        </footer>
+      </main>
+    </>
   );
 }

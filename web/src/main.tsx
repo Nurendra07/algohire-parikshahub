@@ -26,7 +26,7 @@ function App() {
   return (
     <>
       <nav>
-        <b>ParikshaHub</b> <span className="muted">· {TITLES[me.role]}</span>
+        <b>ParikshaHub</b> <span className="muted">{TITLES[me.role]}</span>
         <span className="spacer" />
         <span>{me.name}</span> <button onClick={logout}>Log out</button>
       </nav>
