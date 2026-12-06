@@ -1,8 +1,17 @@
 # STATUS: sticky note
 
-_Last updated: Sun 6 Dec 2026, about 05:00 IST_
+_Last updated: Sun 6 Dec 2026_
 
 ## Where we are
+- ✅ **`ph` operator helper** (`deploy/ph.sh`): `candidates`, `cards [release]`, `results`, `notify <revision>`, `campaigns`, `departments`, `invariants`, `status`, `logs`. It reaches the services inside Docker (no open ports, no passwords). Tested locally: `ph cards 88845255` listed card holders and passed the checks; `ph notify 3` sent to 500 candidates at ≤ 100 SMS/s.
+- ✅ **Controller: Normalisation card.** It shows the latest version, how many candidates it holds, whether it can be published (and why not), and a **Recompute normalisation** button (gateway `POST /api/gw/ctl/normalise` → scoring `/admin/normalise`). Before this, sheets uploaded or reviewed after the final keys needed a curl call to reach a result. Tested locally: v6 (0 candidates, 500 sheets missing) → button → v7 (500 candidates), ready to publish.
+- ✅ **Deploy profile (1 lakh) ready, not yet on the VPS.**
+  - **Isolated:** `/opt/parikshahub`, Docker project `parikshahub`, one entry on `127.0.0.1:7200` (host nginx → it), every container in `parikshahub.slice` (2.5 CPU / 7 GB cap).
+  - **Locked down:** raw `/api/<service>/*` behind the operator login (Caddy basic auth); only the UI, `/api/gw/*` and result lookups are public; gateway rate limits (20 req/s per IP, 10 logins/min); live staff passwords differ from the `-demo` ones.
+  - **Live content:** `demo-seed` with `DEMO_SHEETS=3000` gives the first 3,000 seated candidates sheets, admit cards, final keys and a published result.
+  - **Release all** button for the controller.
+  - **Scripts:** `deploy/teardown.sh` (remove everything), `deploy/reset-demo.sh` (wipe data, re-seed), `deploy/nginx-parikshahub.conf`, `deploy/README.md`.
+  - **Demo:** show `deploy/README.md`; `curl https://<domain>/api/applications/admin/stats` → 401 without the operator login.
 - ✅ Step 1: scaffold (messaging backbone)
 - ✅ **Step 2a: scenario 1 (payments).**
 - ✅ **Step 2b: scenario 2 (allocation) at 9 lakh.** Live run about 90 s, identical on re-run. **17/17 tests pass.**
@@ -37,6 +46,7 @@ _Last updated: Sun 6 Dec 2026, about 05:00 IST_
   - **14** (corrected revision; signed department notices; one down for a day);
   - **tracing** (one id across HTTP, events and jobs; trace re-joins after the async payment callback).
 - **Full suite after the Outstanding work:** 43/50 passed on the first run. The 7 failures were 3 test bugs and 2 real bugs (the live revision was picked by publication time; the results-api cache froze after the platform clock moved back). Both are fixed, and every failed test re-passed (scenarios 1, 11, 12, 14 and 18 rerun). The full suite has **not** been rerun end to end since.
+- ✅ **Release all** (controller → admit cards): the real release for every seated candidate, with a confirmation showing the count and an estimated time. "Release N" stays as the demo-sized release.
 - ✅ **Web UI + gateway:** a login per role (candidate, controller, reviewer, hub, department), tested in the browser. Role checks enforced (403 across roles).
 
 ## Doing now

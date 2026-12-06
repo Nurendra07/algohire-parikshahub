@@ -1,12 +1,19 @@
-# Public entry point. Caddy gets and renews the HTTPS certificate for
-# $DOMAIN automatically (Let's Encrypt). Only Caddy is reachable from the
-# internet; every service, store and simulator stays on the internal network.
-{$DOMAIN} {
+# ParikshaHub's internal entry point (production). Listens on plain HTTP inside
+# the stack, published only on 127.0.0.1:7200. The host's nginx terminates
+# HTTPS (certbot), and Cloudflare sits in front of nginx.
+#
+# Public (no login):  the web UI and its role-checked API (/api/gw/*),
+#                     result lookups (/api/results/*).
+# Everything else under /api/* is a raw service or simulator API: operator
+# login only (reviewers get it to run their own scenarios).
+:80 {
 	encode gzip
 
-	# Admin and fault-injection endpoints need the operator login.
-	@admin path_regexp admin ^/api/([^/]+/admin(/.*)?|results-admin/.*)$
-	basic_auth @admin {
+	@raw {
+		path /api/*
+		not path /api/gw/* /api/results/*
+	}
+	basic_auth @raw {
 		{$ADMIN_USER} {$ADMIN_PASSWORD_HASH}
 	}
 
@@ -34,7 +41,6 @@
 	# Result lookups: load-balanced across every results-api replica.
 	handle_path /api/results/* {
 		reverse_proxy {
-			# Every scaled replica of results-api (DNS A records), refreshed every 5 s.
 			dynamic a results-api 3000 {
 				refresh 5s
 			}
@@ -56,8 +62,11 @@
 	handle_path /api/sim-gateway/* {
 		reverse_proxy sim-gateway:4000
 	}
+	handle_path /api/sim-department/* {
+		reverse_proxy sim-department:4000
+	}
 
-	# Web UI and its role-based API.
+	# Web UI and its role-based API (rate-limited per IP inside the gateway).
 	handle {
 		reverse_proxy gateway:3000
 	}

@@ -148,7 +148,21 @@ export function Controller() {
           <button disabled={act.busy} onClick={() => doIt(() => api('/ctl/card-runs', { limit: Number(cardLimit) }), (r) => `Release ${short(r.cardRunId)} started.`)}>
             Release
           </button>
+          <button
+            disabled={act.busy || !current}
+            onClick={() => {
+              const n = current?.allocated ?? 0;
+              const minutes = Math.max(1, Math.round(n / 217 / 60));
+              if (!window.confirm(`Release admit cards for ALL ${n.toLocaleString()} seated candidates?
+
+Candidates who already have a valid card are skipped. Generation runs in the background: about ${minutes} min with 3 workers (about 217 cards/s), longer with fewer.`)) return;
+              void doIt(() => api('/ctl/card-runs', { all: true }), (r) => `Full release ${short(r.cardRunId)} started for every seated candidate. Watch it below; candidates see "being generated", then "ready".`);
+            }}
+          >
+            Release all seated candidates
+          </button>
         </div>
+        <p className="muted small">"Release" with a number is a demo-sized release. "Release all" is the real one: every candidate in the published allocation.</p>
         <div className="row">
           <label>
             Resilience demo: kill a worker after N cards
@@ -191,7 +205,7 @@ export function Controller() {
           why="Results can only be published once every shift's key is final and every sheet is scored against it. Finalising re-scores the shift and recomputes normalisation."
         />
         <p className="summary">
-          {finalKeys === 3 ? 'All three shifts have a final key.' : `${finalKeys} of 3 shifts have a final key.`} Latest normalisation: {o.normalisation ? `v${o.normalisation.version}: ${o.normalisation.reason}` : 'none yet'}.
+          {finalKeys === 3 ? 'All three shifts have a final key.' : `${finalKeys} of 3 shifts have a final key.`} Latest normalisation: {o.normalisation ? `v${o.normalisation.version}: ${o.normalisation.reason} (${(o.normalisation.stats?.overall?.n ?? 0).toLocaleString()} candidates)` : 'none yet'}.
         </p>
         <p>
           {[1, 2, 3].map((s) => {
@@ -208,6 +222,31 @@ export function Controller() {
             );
           })}
         </p>
+      </Card>
+
+      <Card title="Normalisation (marks across shifts)">
+        <Explain
+          what="Normalisation puts the three shifts on one scale: (raw − shift mean) / shift SD × overall SD + overall mean. Each run is a new numbered version; the merit list is built from one version."
+          why="It runs by itself after a key changes. Sheets that arrive or are reviewed later are scored at once, but they only reach a result after a new normalisation, so publishing is refused until then."
+        />
+        <p className="summary">
+          {o.readiness ? (
+            o.readiness.ready ? (
+              <>
+                v{o.readiness.version} is <Badge ok>ready to publish</Badge>
+              </>
+            ) : (
+              <>
+                v{o.readiness.version} is <Badge ok={false}>not ready</Badge> {o.readiness.reasons.join('; ')}.
+              </>
+            )
+          ) : (
+            'No normalisation yet.'
+          )}
+        </p>
+        <button disabled={act.busy} onClick={() => doIt(() => api('/ctl/normalise', { reason: 'recomputed by the controller' }), () => 'Normalisation queued. A new version appears here in a few seconds.')}>
+          Recompute normalisation
+        </button>
       </Card>
 
       <Section label="B · The exam, step by step" title="4. Results" />

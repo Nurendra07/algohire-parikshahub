@@ -1,5 +1,7 @@
 # CLAUDE.md: ParikshaHub (Algohire take-home)
 
+> **New session? Read `docs/HANDOVER.md` first.** It holds the goal, business context, architecture, status, bugs, gaps and TODO.
+
 Event-driven exam platform. The brief is in the Algohire email (PDF). The approved plan is summarised in `docs/STATUS.md`, and the full architecture goes in `docs/solution.md`.
 Deadline: **Sun 6 Dec 2026, 23:59 IST**. Never push after it.
 

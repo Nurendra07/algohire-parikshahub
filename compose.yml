@@ -336,7 +336,12 @@ services:
       APPLICATIONS_URL: http://applications:3000
       ALLOCATION_URL: http://allocation:3000
       SCORING_URL: http://scoring:3000
+      SIM_HUB_URL: http://sim-scan-hub:4000
+      SCANNING_URL: http://scanning:3000
+      RESULTS_URL: http://results:3000
+      ADMITCARDS_URL: http://admitcards:3000
       DEMO_APPLICANTS: ${DEMO_APPLICANTS:-900000}
+      DEMO_SHEETS: ${DEMO_SHEETS:-0}
       DEMO_SEED: ${DEMO_SEED:-42}
     depends_on:
       applications: { condition: service_started }

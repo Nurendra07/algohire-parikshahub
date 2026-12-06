@@ -138,7 +138,7 @@ Open **http://localhost:8000** locally, or the live URL. The UI is deliberately 
 | **Hub** (scanning hub) | `hub` / `hub-demo` | Upload a batch with **"drop connection after N bytes"**, then **Resume**; watch ingest results (new / duplicates / review / corrupt) |
 | **Department** | `department` / `department-demo` | The live merit list (rank, roll number, marks; no personal details) |
 
-These staff passwords are **demo data only**. Production sets its own through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod`. Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
+These staff passwords are **local demo data only**. The live URL uses different staff passwords (set through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod` on the server); they are given in the submission form. Candidates log in the same way locally and live (roll number + date of birth from the seeded data). Deployment on a shared VPS (isolated, capped, removable): [deploy/README.md](deploy/README.md). Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
 
 ### How each screen is organised
 Every screen opens with one paragraph on **who this person is**, and every panel has a **"What you see / Why it matters"** line.

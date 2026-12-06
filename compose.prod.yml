@@ -1,64 +1,146 @@
-# Production overrides, used on the VPS together with compose.yml:
+# Production overrides for the VPS, used together with compose.yml:
 #   docker compose -f compose.yml -f compose.prod.yml --env-file .env.prod up -d --build
-# - Nothing but Caddy publishes a port (80/443).
-# - Every password comes from .env.prod, which exists only on the server.
+#
+# - ParikshaHub shares the VPS with other production apps, so it is isolated:
+#   its own folder (/opt/parikshahub), project name, network and volumes, and
+#   ONE entry point published on 127.0.0.1:7200 (the host's nginx proxies the
+#   domain to it, and terminates HTTPS).
+# - Every container runs inside the systemd slice "parikshahub.slice"
+#   (deploy/parikshahub.slice): a hard cap on ParikshaHub's TOTAL CPU and
+#   memory, so even under abuse it cannot starve the other apps.
+# - Every password and secret comes from .env.prod, which exists only on the server.
+# - Remove everything with deploy/teardown.sh.
+
+x-isolated: &isolated
+  cgroup_parent: parikshahub.slice
+
 services:
   caddy:
+    <<: *isolated
     image: caddy:2-alpine
     restart: unless-stopped
-    ports: ["80:80", "443:443"]
+    ports: ["127.0.0.1:${PH_PORT:-7200}:80"]
     environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env.prod}
       ADMIN_USER: ${ADMIN_USER:?set ADMIN_USER in .env.prod}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?set ADMIN_PASSWORD_HASH in .env.prod}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data
-      - caddyconfig:/config
 
-  postgres:
-    ports: !reset []
-  redis:
-    ports: !reset []
-  storage:
-    ports: !reset []
-  hello:
-    ports: !reset []
-  applications:
-    ports: !reset []
-  payments:
-    ports: !reset []
-  allocation:
-    ports: !reset []
   admitcards:
+    <<: *isolated
     ports: !reset []
-  scanning:
+
+  allocation:
+    <<: *isolated
     ports: !reset []
-  scoring:
+
+  applications:
+    <<: *isolated
     ports: !reset []
-  results:
-    ports: !reset []
-  results-api:
-    ports: !reset []
-  notifications:
-    ports: !reset []
-  sim-messaging:
-    ports: !reset []
-  sim-department:
-    ports: !reset []
+
+  bootstrap:
+    <<: *isolated
+
+  demo-seed:
+    <<: *isolated
+    environment:
+      DEMO_APPLICANTS: ${DEMO_APPLICANTS:-100000}
+      DEMO_SHEETS: ${DEMO_SHEETS:-3000}
+
   gateway:
+    <<: *isolated
     ports: !reset []
     environment:
       COOKIE_SECURE: "true"
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env.prod}
-  sim-gateway:
-    ports: !reset []
-  sim-scan-hub:
-    ports: !reset []
-  worker-admitcards:
-    environment:
-      PUBLIC_BASE_URL: https://${DOMAIN}/api/admitcards
+      DEMO_STAFF: ${DEMO_STAFF:?set DEMO_STAFF in .env.prod}
 
-volumes:
-  caddydata:
-  caddyconfig:
+  hello:
+    <<: *isolated
+    ports: !reset []
+
+  lb:
+    <<: *isolated
+    ports: !reset []
+
+  loadtest:
+    <<: *isolated
+
+  notifications:
+    <<: *isolated
+    ports: !reset []
+
+  payments:
+    <<: *isolated
+    ports: !reset []
+
+  postgres:
+    <<: *isolated
+    ports: !reset []
+
+  redis:
+    <<: *isolated
+    ports: !reset []
+
+  results:
+    <<: *isolated
+    ports: !reset []
+
+  results-api:
+    <<: *isolated
+    ports: !reset []
+
+  runner:
+    <<: *isolated
+
+  scanning:
+    <<: *isolated
+    ports: !reset []
+
+  scoring:
+    <<: *isolated
+    ports: !reset []
+
+  sim-department:
+    <<: *isolated
+    ports: !reset []
+
+  sim-gateway:
+    <<: *isolated
+    ports: !reset []
+
+  sim-messaging:
+    <<: *isolated
+    ports: !reset []
+
+  sim-scan-hub:
+    <<: *isolated
+    ports: !reset []
+
+  storage:
+    <<: *isolated
+    ports: !reset []
+
+  tests:
+    <<: *isolated
+
+  worker-admitcards:
+    <<: *isolated
+    environment:
+      # QR codes on admit cards point at the public, login-free check in the gateway.
+      PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in .env.prod}/api/gw
+
+  worker-allocation:
+    <<: *isolated
+
+  worker-ingest:
+    <<: *isolated
+
+  worker-ingest-legacy:
+    <<: *isolated
+
+  worker-notify:
+    <<: *isolated
+
+  worker-scoring:
+    <<: *isolated

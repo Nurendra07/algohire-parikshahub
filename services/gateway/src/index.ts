@@ -49,6 +49,31 @@ const okOrNull = (r: { status: number; body: any }) => (r.status < 400 ? r.body 
 
 const app = createApp('gateway');
 
+// ---------- per-IP rate limits (public URL, public repo) ----------
+// Token buckets in memory: generous for people, tight enough that one client
+// cannot flood the platform. Logins are limited much harder (password guessing).
+// The client IP comes from Cloudflare (cf-connecting-ip) or nginx (x-forwarded-for).
+const buckets = new Map<string, { tokens: number; at: number }>();
+function allow(key: string, perSecond: number, burst: number) {
+  const now = performance.now();
+  const b = buckets.get(key) ?? { tokens: burst, at: now };
+  b.tokens = Math.min(burst, b.tokens + ((now - b.at) / 1000) * perSecond);
+  b.at = now;
+  const ok = b.tokens >= 1;
+  if (ok) b.tokens -= 1;
+  buckets.set(key, b);
+  if (buckets.size > 50_000) buckets.clear(); // bounded memory
+  return ok;
+}
+const clientIp = (req: Request) => req.header('cf-connecting-ip') ?? req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? req.socket.remoteAddress ?? 'unknown';
+app.use('/api/gw', (req, res, next) => {
+  const ip = clientIp(req);
+  const login = req.path.startsWith('/auth/') && req.method === 'POST' && req.path !== '/auth/logout';
+  const ok = login ? allow(`login:${ip}`, 10 / 60, 10) : allow(`api:${ip}`, Number(process.env.RATE_PER_SECOND ?? 20), Number(process.env.RATE_BURST ?? 60));
+  if (!ok) return void res.status(429).setHeader('retry-after', login ? '60' : '1').json({ error: login ? 'too many login attempts; wait a minute' : 'too many requests; slow down' });
+  next();
+});
+
 // ---------- auth ----------
 function setSession(res: Response, token: string) {
   res.setHeader('set-cookie', `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${SECURE ? '; Secure' : ''}`);
@@ -175,7 +200,10 @@ app.get('/api/gw/ctl/overview', ctl, async (_req, res) => {
     call(U.scoring, '/keys/3'),
   ]);
   const lastKey = (r: any) => (Array.isArray(r.body) && r.body.length ? { version: r.body.at(-1).version, status: r.body.at(-1).status } : null);
+  // Can the latest normalisation be published? (same gate the results service applies)
+  const readiness = norm.status < 300 ? okOrNull(await call(U.scoring, `/normalisations/${norm.body.version}/readiness`)) : null;
   res.json({
+    readiness,
     clock: clock.body,
     allocationRuns: (runs.body ?? []).slice(0, 5),
     cardRuns: (cardRuns.body ?? []).slice(0, 5),
@@ -193,11 +221,13 @@ app.get('/api/gw/ctl/trace/:traceId', ctl, async (req, res) => res.json(await re
 app.get('/api/gw/ctl/centres', ctl, async (_req, res) => pass(res, await call(U.allocation, '/allocation/centres')));
 app.post('/api/gw/ctl/allocation-runs', ctl, async (req, res) => pass(res, await call(U.allocation, '/allocation/runs', { body: { publish: z.object({ publish: z.boolean().default(true) }).parse(req.body ?? {}).publish } })));
 app.post('/api/gw/ctl/card-runs', ctl, async (req, res) => {
-  const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional() }).parse(req.body ?? {});
-  // A demo release of N cards starts at a random point in the candidate list, so
-  // it generates fresh cards (a window that already has cards would finish
-  // instantly with 0 new ones, and a worker-crash demo would show nothing).
-  const body = b.limit && !b.centreId ? { ...b, afterApplicationId: randomUUID() } : b;
+  const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional(), all: z.boolean().optional() }).parse(req.body ?? {});
+  // all: the real release, every candidate in the published allocation (those
+  //      who already hold a valid card for their seat are skipped).
+  // limit N: a demo release that starts at a random point in the candidate list,
+  //      so it generates fresh cards (a window that already has cards would
+  //      finish instantly with 0 new ones, and a worker-crash demo would show nothing).
+  const body = b.all ? {} : b.limit && !b.centreId ? { ...b, afterApplicationId: randomUUID() } : b;
   pass(res, await call(U.admitcards, '/admin/card-runs', { body }));
 });
 app.post('/api/gw/ctl/centres/:id/cancel', ctl, async (req, res) => {
@@ -206,6 +236,11 @@ app.post('/api/gw/ctl/centres/:id/cancel', ctl, async (req, res) => {
 app.post('/api/gw/ctl/keys/:shift/finalise', ctl, async (req, res) => {
   const shift = z.coerce.number().int().min(1).max(3).parse(req.params.shift);
   pass(res, await call(U.scoring, `/keys/${shift}/revisions`, { body: { status: 'final', reason: `final answer key, shift ${shift}` } }));
+});
+// Recompute normalisation now (e.g. after late sheets or reviews); queued in the scoring worker.
+app.post('/api/gw/ctl/normalise', ctl, async (req, res) => {
+  const { reason } = z.object({ reason: z.string().min(1).max(200).default('recomputed by the controller') }).parse(req.body ?? {});
+  pass(res, await call(U.scoring, '/admin/normalise', { body: { reason } }));
 });
 app.post('/api/gw/ctl/publications', ctl, async (req, res) => {
   const b = z.object({ publishInMinutes: z.number().min(0).max(10_080).default(5), reason: z.string().min(1).default('Final result') }).parse(req.body ?? {});

@@ -29,6 +29,8 @@ const UploadReq = z.object({
   resumeUploadId: z.uuid().optional(),
   unreadableRate: z.number().min(0).max(1).default(0),
   corruptCount: z.number().int().min(0).default(0),
+  /** Explicit roll numbers (instead of startApplicationNo..+sheets), e.g. real seated candidates of one shift. */
+  applicationNos: z.array(z.number().int().positive()).max(20_000).optional(),
 });
 type UploadReq = z.infer<typeof UploadReq>;
 
@@ -36,8 +38,9 @@ type UploadReq = z.infer<typeof UploadReq>;
 export function buildBatch(q: UploadReq) {
   const r = prng(q.seed);
   const files: { sheetId: string; bytes: Buffer }[] = [];
-  for (let i = 0; i < q.sheets; i++) {
-    const applicationNo = q.startApplicationNo + i;
+  const count = q.applicationNos?.length ?? q.sheets;
+  for (let i = 0; i < count; i++) {
+    const applicationNo = q.applicationNos ? q.applicationNos[i]! : q.startApplicationNo + i;
     const sheetId = `SH-${q.shift}-${applicationNo}`;
     let marks = Array.from({ length: QUESTIONS }, () => (r.chance(0.1) ? '-' : 'ABCD'[r.int(0, 3)]!)).join('');
     if (r.chance(q.unreadableRate)) {

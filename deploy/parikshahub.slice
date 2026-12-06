@@ -1,0 +1,12 @@
+# Hard cap on ParikshaHub's TOTAL resources on a shared VPS (every container
+# runs in this slice via cgroup_parent in compose.prod.yml). If ParikshaHub is
+# overloaded or abused, it slows down; the other apps on the server do not.
+# Install: cp deploy/parikshahub.slice /etc/systemd/system/ && systemctl daemon-reload
+[Unit]
+Description=ParikshaHub (Algohire take-home): resource cap for all its containers
+
+[Slice]
+CPUQuota=250%
+MemoryHigh=6G
+MemoryMax=7G
+TasksMax=4096
