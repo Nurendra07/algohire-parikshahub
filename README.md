@@ -3,7 +3,7 @@
 An event-driven exam platform for a fictional recruitment board: 9 lakh applicants, 450 centres, 3 shifts, scanned answer sheets and revised answer keys. It takes a candidate from **application and fee → seat allocation → admit card → sheet scanning → scoring → revised key and re-normalisation → result published at the minute → SMS/WhatsApp notification**, and tells recruiting departments, with signed notices, when their selection changes. It is built to keep its invariants when parts fail, retry, restart or receive duplicate messages.
 
 - **Live:** https://parikshahub.vaskuriindustries.com (1 lakh applicants; 3,000 of them have sheets, admit cards and a published result. Staff logins are in the submission form; candidate logins below.)
-- **Walkthrough video (≤ 3 min):** *(link added at submission)*
+- **Walkthrough video (≤ 3 min):** https://drive.google.com/drive/folders/1KMq-5RK0n4XWqdF73o-NPnpu4rzDFf7P
 
 **Stack:**
 - Node.js 22, Express 5, TypeScript;

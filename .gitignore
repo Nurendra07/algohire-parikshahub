@@ -32,3 +32,5 @@ CLAUDE.md
 docs/HANDOVER.md
 docs/STATUS.md
 docs/ui-demo-guide.md
+demo/
+.claude/
