@@ -3,6 +3,8 @@
 _Last updated: Sun 6 Dec 2026_
 
 ## Where we are
+- ✅ **LIVE: https://parikshahub.vaskuriindustries.com** (6 Dec). 1 lakh applicants seated in 17 s; 3,000 with sheets, cards and result revision 1; all 7 invariant checks PASS on the server. Verified: every staff login (and the public `-demo` passwords are refused), a candidate login (seat, card PDF, QR VALID, rank, marks history), a candidate gets 403 on the controller API, raw APIs 401 without the operator login, HTTP redirects to HTTPS, Homler unaffected.
+  - **Bug found on first deploy, fixed:** `bootstrap` did not receive the `DB_PW_*` passwords, so it created the DB roles with the local defaults and every service was refused in production. `compose.yml` now passes them.
 - ✅ **`ph` operator helper** (`deploy/ph.sh`): `candidates`, `cards [release]`, `results`, `notify <revision>`, `campaigns`, `departments`, `invariants`, `status`, `logs`. It reaches the services inside Docker (no open ports, no passwords). Tested locally: `ph cards 88845255` listed card holders and passed the checks; `ph notify 3` sent to 500 candidates at ≤ 100 SMS/s.
 - ✅ **Controller: Normalisation card.** It shows the latest version, how many candidates it holds, whether it can be published (and why not), and a **Recompute normalisation** button (gateway `POST /api/gw/ctl/normalise` → scoring `/admin/normalise`). Before this, sheets uploaded or reviewed after the final keys needed a curl call to reach a result. Tested locally: v6 (0 candidates, 500 sheets missing) → button → v7 (500 candidates), ready to publish.
 - ✅ **Deploy profile (1 lakh) ready, not yet on the VPS.**

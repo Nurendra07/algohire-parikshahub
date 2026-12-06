@@ -2,7 +2,7 @@
 
 An event-driven exam platform for a fictional recruitment board: 9 lakh applicants, 450 centres, 3 shifts, scanned answer sheets and revised answer keys. It takes a candidate from **application and fee → seat allocation → admit card → sheet scanning → scoring → revised key and re-normalisation**. It is built to keep its invariants when parts fail, retry, restart or receive duplicate messages.
 
-- **Live:** https://parikshahub.vaskuriindustries.com *(deployment in progress)*
+- **Live:** https://parikshahub.vaskuriindustries.com (1 lakh applicants; 3,000 of them have sheets, admit cards and a published result. Staff logins are in the submission form; candidate logins below.)
 - **Walkthrough video (≤ 3 min):** *(link added at submission)*
 
 **Stack:**
@@ -137,6 +137,8 @@ Open **http://localhost:8000** locally, or the live URL. The UI is deliberately 
 | **Reviewer** (examiner) | `reviewer` / `reviewer-demo` | Resolve unreadable sheets (a shift's normalisation waits for this queue); uphold or reject objections (upheld fees are refunded once) |
 | **Hub** (scanning hub) | `hub` / `hub-demo` | Upload a batch with **"drop connection after N bytes"**, then **Resume**; watch ingest results (new / duplicates / review / corrupt) |
 | **Department** | `department` / `department-demo` | The live merit list (rank, roll number, marks; no personal details) |
+
+**Live candidate logins** (fake seeded people): roll `5549` / `2001-12-22` (rank 6), roll `3558` / `1991-11-27`, roll `7385` / `1995-05-17`.
 
 These staff passwords are **local demo data only**. The live URL uses different staff passwords (set through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod` on the server); they are given in the submission form. Candidates log in the same way locally and live (roll number + date of birth from the seeded data). Deployment on a shared VPS (isolated, capped, removable): [deploy/README.md](deploy/README.md). Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
 

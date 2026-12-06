@@ -69,6 +69,17 @@ services:
     environment:
       <<: *node-env
       PG_ADMIN_URL: postgres://parikshahub:${PG_ADMIN_PASSWORD:-admin_local_pw}@postgres:5432/parikshahub
+      # Bootstrap creates each service's DB role with these passwords; the
+      # services connect with the same variables (production: from .env.prod).
+      DB_PW_HELLO: ${DB_PW_HELLO:-hello_local_pw}
+      DB_PW_APPLICATIONS: ${DB_PW_APPLICATIONS:-applications_local_pw}
+      DB_PW_PAYMENTS: ${DB_PW_PAYMENTS:-payments_local_pw}
+      DB_PW_ALLOCATION: ${DB_PW_ALLOCATION:-allocation_local_pw}
+      DB_PW_ADMITCARDS: ${DB_PW_ADMITCARDS:-admitcards_local_pw}
+      DB_PW_SCANNING: ${DB_PW_SCANNING:-scanning_local_pw}
+      DB_PW_SCORING: ${DB_PW_SCORING:-scoring_local_pw}
+      DB_PW_RESULTS: ${DB_PW_RESULTS:-results_local_pw}
+      DB_PW_NOTIFICATIONS: ${DB_PW_NOTIFICATIONS:-notifications_local_pw}
     depends_on:
       postgres: { condition: service_healthy }
       storage: { condition: service_started }
