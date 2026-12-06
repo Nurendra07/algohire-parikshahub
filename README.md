@@ -142,7 +142,16 @@ Open **http://localhost:8000** locally, or the live URL. The UI is deliberately 
 
 **Live candidate logins** (fake seeded people): roll `5549` / `2001-12-22` (rank 6), roll `3558` / `1991-11-27`, roll `7385` / `1995-05-17`.
 
-These staff passwords are **local demo data only**. The live URL uses different staff passwords (set through `DEMO_STAFF` and `SESSION_SECRET` in `.env.prod` on the server); they are given in the submission form. Candidates log in the same way locally and live (roll number + date of birth from the seeded data). Deployment on a shared VPS (isolated, capped, removable): [deploy/README.md](deploy/README.md). Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
+These `-demo` staff passwords work **locally only**. The live URL has its own demo staff logins (demo accounts on generated data; the live data can be reset at any time):
+
+| Role (live) | Username | Password |
+|---|---|---|
+| Controller | `controller` | `ctl-78ff021d97` |
+| Examiner | `reviewer` | `rev-40d897ff21` |
+| Scanning hub | `hub` | `hub-953ad86c34` |
+| Department | `department` | `dep-d1a4cf84e5` |
+
+The raw service APIs on the live URL stay behind a separate operator login, available on request. Candidates log in the same way locally and live (roll number + date of birth from the seeded data). Deployment on a shared VPS (isolated, capped, removable): [deploy/README.md](deploy/README.md). Roles are enforced by the gateway (`services/gateway`): a candidate only ever sees their own data, and calling another role's API gets 403.
 
 ### How each screen is organised
 Every screen opens with one paragraph on **who this person is**, and every panel has a **"What you see / Why it matters"** line.
