@@ -44,6 +44,24 @@ export function Login({ onLogin }: { onLogin: (m: Me) => void }) {
     }
   };
   const asCandidate = (no: number, d: string) => go(() => api<Me>('/auth/candidate', { rollNo: no, dob: d }));
+  const [form, setForm] = useState({ name: '', dob: '', phone: '', category: 'GEN', d1: '5', d2: '12', d3: '20', groundFloor: false });
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm({ ...form, [k]: e.target.type === 'checkbox' ? (e.target as HTMLInputElement).checked : e.target.value });
+  const apply = () =>
+    go(async () => {
+      const r = await api<Me & { traceId: string; applicationNo: number }>('/public/apply', {
+        name: form.name,
+        dob: form.dob,
+        phone: form.phone,
+        category: form.category,
+        districtPrefs: [Number(form.d1), Number(form.d2), Number(form.d3)],
+        needsGroundFloor: form.groundFloor,
+      });
+      // The candidate page shows this, so the journey can be followed in the controller's Trace box.
+      sessionStorage.setItem('ph-apply', JSON.stringify({ traceId: r.traceId, applicationNo: r.applicationNo }));
+      return r;
+    });
+  const districts = Array.from({ length: 30 }, (_, i) => i + 1);
 
   const published = !!s?.result;
   const seated = (s?.seated ?? 0) > 0;
@@ -97,6 +115,70 @@ export function Login({ onLogin }: { onLogin: (m: Me) => void }) {
           <h2>How the exam works</h2>
           <p>Nine steps, in order. A filled bubble means this exam has reached that step.</p>
           <Journey label="The exam, step by step" steps={steps} />
+        </section>
+
+        <section className="block" id="apply">
+          <h2>Apply as a new candidate</h2>
+          <p>
+            Fill in the form and pay the ₹500 fee, exactly as an applicant would. You are then logged in to your own page, with a roll
+            number. Use a made-up name and phone number.
+          </p>
+          <Card title="Application form">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                apply();
+              }}
+            >
+              <div className="row">
+                <label className="grow">
+                  Full name
+                  <input value={form.name} onChange={set('name')} minLength={2} maxLength={80} required />
+                </label>
+                <label>
+                  Date of birth
+                  <input type="date" value={form.dob} onChange={set('dob')} min="1960-01-01" max="2008-12-31" required />
+                </label>
+                <label>
+                  Phone (10 digits)
+                  <input value={form.phone} onChange={set('phone')} inputMode="numeric" pattern="[0-9]{10}" required />
+                </label>
+                <label>
+                  Category
+                  <select value={form.category} onChange={set('category')}>
+                    {['GEN', 'OBC', 'SC', 'ST', 'EWS'].map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="row">
+                {(['d1', 'd2', 'd3'] as const).map((k, i) => (
+                  <label key={k}>
+                    District choice {i + 1}
+                    <select value={form[k]} onChange={set(k)}>
+                      {districts.map((d) => (
+                        <option key={d} value={d}>
+                          District {d}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+                <label className="inline">
+                  <input type="checkbox" checked={form.groundFloor} onChange={set('groundFloor')} /> I need a ground-floor seat
+                </label>
+              </div>
+              <button type="submit" disabled={busy}>
+                {busy ? 'Submitting and paying…' : 'Submit and pay ₹500'}
+              </button>
+            </form>
+            <p className="muted small">
+              {s?.seated
+                ? 'Seats for this exam were already allocated before you applied, so your page will stop at "Fee paid" until the controller runs the next allocation. Everything up to there happens for real: the application, the payment through the gateway, and its confirmation.'
+                : 'Your seat comes when the controller runs the allocation.'}
+            </p>
+          </Card>
         </section>
 
         <section className="block" id="try">

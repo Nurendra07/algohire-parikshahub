@@ -28,10 +28,13 @@ const SECURE = process.env.COOKIE_SECURE === 'true';
 const redis = createRedis(env('REDIS_URL'));
 
 /** Call a service; returns {status, body}. Never throws on 4xx. */
-async function call(base: string, path: string, init: { method?: string; body?: unknown } = {}) {
+async function call(base: string, path: string, init: { method?: string; body?: unknown; traceId?: string } = {}) {
+  const headers: Record<string, string> = {};
+  if (init.body !== undefined) headers['content-type'] = 'application/json';
+  if (init.traceId) headers['x-trace-id'] = init.traceId;
   const r = await fetch(`${base}${path}`, {
     method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
-    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers,
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: AbortSignal.timeout(60_000),
   });
@@ -43,6 +46,12 @@ async function call(base: string, path: string, init: { method?: string; body?: 
     body = { raw: text.slice(0, 200) };
   }
   return { status: r.status, body };
+}
+/** The UUID one below `id` (as a 128-bit number), so "after it" starts exactly at `id`. */
+function uuidBefore(id: string): string {
+  const n = BigInt(`0x${id.replace(/-/g, '')}`) - 1n;
+  const h = n.toString(16).padStart(32, '0');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 const pass = (res: Response, r: { status: number; body: unknown }) => res.status(r.status).json(r.body);
 const okOrNull = (r: { status: number; body: any }) => (r.status < 400 ? r.body : null);
@@ -110,6 +119,40 @@ app.get('/api/gw/auth/me', (req, res) => {
 
 // ---------- public: the admit-card QR check (no login; masked details only) ----------
 app.get('/api/gw/verify/:cardId', async (req, res) => pass(res, await call(U.admitcards, `/verify/${z.uuid().parse(req.params.cardId)}`)));
+
+// ---------- public: apply as a new candidate (demo) ----------
+// The same two calls a real applicant makes: submit the application, then pay
+// the Rs 500 fee through the payment gateway. Both carry one trace id, so the
+// controller's Trace box shows the whole path (application -> payment ->
+// gateway confirmation -> allocation). The new candidate is logged in at once.
+// Limited to 3 per minute per IP: it writes to the database.
+app.post('/api/gw/public/apply', async (req, res) => {
+  if (!allow(`apply:${clientIp(req)}`, 3 / 60, 3)) return void res.status(429).setHeader('retry-after', '60').json({ error: 'too many applications from this address; wait a minute' });
+  const b = z
+    .object({
+      name: z.string().trim().min(2).max(80),
+      dob: z.iso.date(),
+      phone: z.string().regex(/^[0-9]{10}$/, 'phone must be 10 digits'),
+      category: z.enum(['GEN', 'OBC', 'SC', 'ST', 'EWS']),
+      districtPrefs: z.array(z.number().int().min(1).max(30)).length(3),
+      needsGroundFloor: z.boolean().default(false),
+    })
+    .parse(req.body);
+  const traceId = `apply-${randomUUID().slice(0, 8)}`;
+  const app_ = await call(U.applications, '/applications', { traceId, body: { ...b, email: `demo+${traceId}@example.test` } });
+  if (app_.status !== 201) return void pass(res, app_);
+  const { applicationId, applicationNo } = app_.body as { applicationId: string; applicationNo: number };
+  // Payments learns about the applicant from the applications.submitted event, a
+  // moment later: until then it answers 409 "try again shortly". Retry briefly;
+  // if it is still not there, the candidate page offers the Pay button.
+  let paid = await call(U.payments, '/payments', { traceId, body: { applicationId, purpose: 'exam_fee' } });
+  for (let i = 0; i < 20 && paid.status === 409; i++) {
+    await new Promise((r) => setTimeout(r, 1_000));
+    paid = await call(U.payments, '/payments', { traceId, body: { applicationId, purpose: 'exam_fee' } });
+  }
+  setSession(res, issue({ role: 'candidate', name: `Roll ${applicationNo}`, applicationNo, applicationId, dob: b.dob }));
+  res.status(201).json({ role: 'candidate', name: `Roll ${applicationNo}`, applicationNo, traceId, payment: paid.body });
+});
 
 // ---------- public: the landing page's live numbers (no login, cached 30 s) ----------
 // Counts only, plus three demo candidate logins (fake seeded people from the
@@ -249,7 +292,19 @@ app.get('/api/gw/ctl/trace/:traceId', ctl, async (req, res) => res.json(await re
 app.get('/api/gw/ctl/centres', ctl, async (_req, res) => pass(res, await call(U.allocation, '/allocation/centres')));
 app.post('/api/gw/ctl/allocation-runs', ctl, async (req, res) => pass(res, await call(U.allocation, '/allocation/runs', { body: { publish: z.object({ publish: z.boolean().default(true) }).parse(req.body ?? {}).publish } })));
 app.post('/api/gw/ctl/card-runs', ctl, async (req, res) => {
-  const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional(), all: z.boolean().optional() }).parse(req.body ?? {});
+  const b = z.object({ limit: z.number().int().positive().optional(), centreId: z.number().int().optional(), all: z.boolean().optional(), rollNo: z.number().int().positive().optional() }).parse(req.body ?? {});
+  // rollNo: release ONE candidate's card (e.g. someone who just applied and was
+  //      seated by a newly published allocation). Admit cards page through the
+  //      allocation by application id, so "the one after the id just below theirs,
+  //      limit 1" is exactly that candidate. We check they hold a seat first.
+  if (b.rollNo) {
+    const who = await call(U.applications, '/applications/lookup-by-no', { body: { nos: [b.rollNo] } });
+    const a = (who.body as { id: string }[] | null)?.[0];
+    if (!a) throw new HttpError(404, `no applicant with roll number ${b.rollNo}`);
+    const seat = await call(U.allocation, `/allocation/candidates/${a.id}`);
+    if (seat.status >= 400 || !seat.body) throw new HttpError(409, `roll ${b.rollNo} has no seat in the published allocation yet: publish a new allocation first`);
+    return void pass(res, await call(U.admitcards, '/admin/card-runs', { body: { afterApplicationId: uuidBefore(a.id), limit: 1 } }));
+  }
   // all: the real release, every candidate in the published allocation (those
   //      who already hold a valid card for their seat are skipped).
   // limit N: a demo release that starts at a random point in the candidate list,

@@ -27,6 +27,14 @@ export function Controller() {
   const [cardLimit, setCardLimit] = useState('2000');
   const [crashAfter, setCrashAfter] = useState('300');
   const [centreId, setCentreId] = useState('');
+  // Prefilled with the roll number applied for in this browser tab (landing page form), if any.
+  const [rollNo, setRollNo] = useState(() => {
+    try {
+      return String(JSON.parse(sessionStorage.getItem('ph-apply') ?? 'null')?.applicationNo ?? '');
+    } catch {
+      return '';
+    }
+  });
   const [minutes, setMinutes] = useState('5');
   const [reason, setReason] = useState('Final result');
   const [jumpTo, setJumpTo] = useState('');
@@ -101,6 +109,16 @@ export function Controller() {
           <button disabled={act.busy} onClick={() => doIt(() => api('/ctl/allocation-runs', { publish: false }), (r) => `Re-run ${short(r.runId)} queued. When it completes, compare its hash with the published run's.`)}>
             Re-run to prove it is deterministic
           </button>
+          <button
+            className="ghost"
+            disabled={act.busy}
+            onClick={() => {
+              if (!window.confirm('Publish a new allocation? Everyone who applied and paid since the last one gets a seat. Candidates already seated keep their seats unless the rules move them; if a seat changes, that admit card is reissued on the next release.')) return;
+              void doIt(() => api('/ctl/allocation-runs', { publish: true }), (r) => `New allocation ${short(r.runId)} queued; it is published when it completes. Then release cards for anyone new (below).`);
+            }}
+          >
+            Publish a new allocation (seats new applicants)
+          </button>
           <label>
             Centre id
             <input value={centreId} onChange={(e) => setCentreId(e.target.value)} inputMode="numeric" placeholder="e.g. 12" />
@@ -162,7 +180,16 @@ Candidates who already have a valid card are skipped. Generation runs in the bac
             Release all seated candidates
           </button>
         </div>
-        <p className="muted small">"Release" with a number is a demo-sized release. "Release all" is the real one: every candidate in the published allocation.</p>
+        <div className="row">
+          <label>
+            Roll number
+            <input value={rollNo} onChange={(e) => setRollNo(e.target.value)} inputMode="numeric" placeholder="e.g. 900002" />
+          </label>
+          <button className="ghost" disabled={!rollNo || act.busy} onClick={() => doIt(() => api('/ctl/card-runs', { rollNo: Number(rollNo) }), (r) => `Release ${short(r.cardRunId)} started for roll ${rollNo}. Their card is ready in a few seconds: log in as them, or open the QR check.`)}>
+            Release this candidate's card
+          </button>
+        </div>
+        <p className="muted small">"Release" with a number is a demo-sized release. "Release all" is the real one: every candidate in the published allocation. "Release this candidate's card" makes one card, e.g. for someone who just applied (publish a new allocation first, so they have a seat).</p>
         <div className="row">
           <label>
             Resilience demo: kill a worker after N cards

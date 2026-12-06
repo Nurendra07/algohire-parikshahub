@@ -876,7 +876,7 @@ paths:
   /api/gw/ctl/clock:
     post: { tags: [gateway, controller], summary: Move the platform clock (or null for real time), responses: { '200': { description: OK } } }
   /api/gw/ctl/card-runs:
-    post: { tags: [gateway, controller], summary: Release admit cards, responses: { '200': { description: OK } } }
+    post: { tags: [gateway, controller], summary: 'Release admit cards. Body: {limit} a demo-sized release from a random point; {all: true} every seated candidate (valid cards skipped); {centreId}; {rollNo} one candidate''s card (409 if they have no seat in the published allocation, 404 if no such roll number)', responses: { '202': { description: '{cardRunId, allocationRunId}' }, '404': { description: No such roll number }, '409': { description: No seat yet } } }
   /api/gw/ctl/faults/admitcards:
     post: { tags: [gateway, controller], summary: Arm an admit-card worker crash after N cards, responses: { '200': { description: OK } } }
   /api/gw/ctl/centres/{id}/cancel:
@@ -891,6 +891,29 @@ paths:
     post: { tags: [gateway, hub], summary: Upload a simulated batch (optionally drop the connection; resume), responses: { '200': { description: OK } } }
   /api/gw/dept/merit:
     get: { tags: [gateway, department], summary: Live merit list (no personal details), responses: { '200': { description: OK } } }
+  /api/gw/public/apply:
+    post:
+      tags: [gateway, public]
+      summary: Apply as a new candidate and pay the exam fee (demo). Logs the new candidate in; no login needed; 3 per minute per IP
+      description: Calls applications POST /applications, then payments POST /payments (retrying while payments has not yet received applications.submitted), both under one x-trace-id `apply-<id>`, returned so the controller can follow it in Trace.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, dob, phone, category, districtPrefs]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+                dob: { type: string, format: date }
+                phone: { type: string, pattern: '^[0-9]{10}$' }
+                category: { type: string, enum: [GEN, OBC, SC, ST, EWS] }
+                districtPrefs: { type: array, minItems: 3, maxItems: 3, items: { type: integer, minimum: 1, maximum: 30 } }
+                needsGroundFloor: { type: boolean, default: false }
+      responses:
+        '201': { description: 'Applied; session cookie set. Body: role, name, applicationNo, traceId, payment' }
+        '400': { description: Invalid input }
+        '429': { description: Too many applications from this address }
   /api/gw/public/summary:
     get: { tags: [gateway], summary: 'Login page (no login): applicant and seated counts, the live revision, and up to three demo candidate logins from the live merit list. Cached 30 s', responses: { '200': { description: '{applicants, seated, result, demoCandidates, staffDemoPasswords}' } } }
   /api/gw/me/objections/{id}:

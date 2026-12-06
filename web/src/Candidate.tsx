@@ -12,6 +12,13 @@ export function Candidate() {
   if (error) return <Msg text={error} error />;
   if (!data) return <p>Loading…</p>;
   const { application: a, payments: p, seat, admitCard: card, marks, result } = data;
+  const applied = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('ph-apply') ?? 'null') as { traceId: string; applicationNo: number } | null;
+    } catch {
+      return null;
+    }
+  })();
   const fee = p?.charges?.find((c: any) => c.purpose === 'exam_fee');
 
   // Where this candidate is in the exam: a bubble fills once its step has happened.
@@ -41,6 +48,12 @@ export function Candidate() {
     <div className="stack">
       <Intro title={a ? `${a.name}, roll number ${a.applicationNo}` : 'Your exam'}>
         <p>{where} Below is every step of your exam. You only ever see your own details.</p>
+        {applied && applied.applicationNo === a?.applicationNo && (
+          <p className="small muted">
+            You applied just now. Your application's trace id is <span className="mono">{applied.traceId}</span>: the controller can paste it into
+            Trace to follow your application, payment and confirmation through every service.
+          </p>
+        )}
       </Intro>
       <section className="card" aria-label="Your progress">
         <Journey label="Your exam, step by step" steps={steps} />
